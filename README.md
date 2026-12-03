@@ -4,12 +4,14 @@ Turn Files 是一个通过本地插件目录安装的 Codex 扩展。每轮开�
 
 ## 安装
 
-需要 Node.js **22.13 或更新版本**、Git，以及支持本地插件和生命周期 hook 的 Codex CLI。Windows Terminal 和 Linux/WSL 终端使用相同命令。从本地 npm 安装包安装时，在安装包所在目录运行以下命令，将示例路径换成实际项目目录。
+需要 Node.js **22.13 或更新版本**、Git，以及支持本地插件和生命周期 hook 的 Codex CLI。Windows Terminal 和 Linux/WSL 终端使用相同命令。将示例路径换成实际项目目录。
 
 ```sh
-npm install -g ./codex-plugin-turnfiles-1.1.0.tgz
+npm install -g codex-plugin-turnfiles
 turn-files setup "你的项目目录"
 ```
+
+如果手上是本地安装包，可以运行 `npm install -g ./codex-plugin-turnfiles-1.1.0.tgz`。
 
 如果已经克隆仓库，可以在仓库根目录直接运行 `node bin/turn-files.mjs setup "你的项目目录"`。本说明里的其他 `turn-files` 命令也可换成 `node bin/turn-files.mjs`。如果 PowerShell 的脚本执行策略拦截 npm 创建的命令，可以运行 `turn-files.cmd`。
 
