@@ -14,6 +14,12 @@
       "timeout": 30,
       "statusMessage": "Saving turn file changes"
     }]}],
+    "PostModelRequest": [{"hooks": [{
+      "type": "command",
+      "command": "node --disable-warning=ExperimentalWarning \"$PLUGIN_ROOT/turn-files.mjs\" hook",
+      "commandWindows": "node --disable-warning=ExperimentalWarning -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT,'turn-files.mjs')).href).then(m=>m.main(['hook']))\"",
+      "timeout": 5
+    }]}],
     "Interrupt": [{"hooks": [{
       "type": "command",
       "command": "node --disable-warning=ExperimentalWarning \"$PLUGIN_ROOT/turn-files.mjs\" hook",

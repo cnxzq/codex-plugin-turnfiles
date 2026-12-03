@@ -10,11 +10,28 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark" aria-hidden="true">±</span><div>Turn Files <small>Codex 文件变更</small></div></div>
-    <div class="top-actions"><span id="connection" role="status">连接中</span><button id="refresh" type="button">刷新</button></div>
+    <div class="top-actions">
+      <span id="connection" role="status">连接中</span>
+      <select id="theme" aria-label="外观"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
+      <button id="refresh" type="button">刷新</button>
+    </div>
   </header>
   <main class="layout">
     <aside class="history">
       <h1>回合记录</h1>
+      <details id="workspace-panel" class="workspace-panel">
+        <summary>工作区监听 <span id="workspace-count"></span></summary>
+        <p>启用后，该工作区的新对话自动记录。首次安装需在 Codex 里审核 Turn Files 的 hook。</p>
+        <div id="workspace-list"></div>
+        <form id="workspace-form">
+          <label for="workspace-directory">工作区绝对路径</label>
+          <input id="workspace-directory" autocomplete="off" spellcheck="false" required placeholder="D:\workspace-codex\project">
+          <button type="submit">添加并启用</button>
+        </form>
+        <p id="workspace-message" role="status" hidden></p>
+        <div id="uninstall-panel" hidden><button id="uninstall" type="button">卸载 Codex 插件</button></div>
+        <p id="uninstall-message" role="status" hidden></p>
+      </details>
       <label class="filter">工作区<select id="project"><option value="">所有工作区</option></select></label>
       <div id="turns" class="turns"></div>
     </aside>

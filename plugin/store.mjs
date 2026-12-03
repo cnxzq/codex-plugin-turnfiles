@@ -18,13 +18,8 @@ export function dataDirectory() {
   return path.resolve(process.env.CODEX_TURN_FILES_DATA || path.join(codexHome(), 'turn-files'));
 }
 
-export function openStore(directory, { readOnly = false } = {}) {
+export function openStore(directory) {
   const file = path.join(directory, 'records.sqlite');
-  if (readOnly) {
-    const db = new DatabaseSync(file, { readOnly: true });
-    db.exec('PRAGMA busy_timeout = 900');
-    return db;
-  }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const descriptor = fs.openSync(file, 'a', 0o600);
   fs.closeSync(descriptor);
@@ -33,26 +28,49 @@ export function openStore(directory, { readOnly = false } = {}) {
     PRAGMA busy_timeout = 900;
     PRAGMA journal_mode = WAL;
     PRAGMA secure_delete = ON;
-    CREATE TABLE IF NOT EXISTS workspaces (root TEXT PRIMARY KEY, mode TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS workspaces (
+      root TEXT PRIMARY KEY, mode TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    );
     CREATE TABLE IF NOT EXISTS turns (
       id TEXT PRIMARY KEY, root TEXT NOT NULL, mode TEXT NOT NULL,
       session TEXT NOT NULL, turn TEXT NOT NULL, status TEXT NOT NULL,
       started INTEGER NOT NULL, finished INTEGER, message TEXT, summary TEXT,
-      baseline BLOB, result BLOB
+      baseline BLOB, result BLOB, model_failed INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS turns_recent ON turns(started DESC, id DESC);
     CREATE INDEX IF NOT EXISTS turns_session ON turns(session);
   `);
+  const additions = [
+    ['workspaces', 'enabled', 'INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))'],
+    ['turns', 'model_failed', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  const missing = ([table, name]) => !db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === name);
+  if (additions.some(missing)) transaction(db, () => {
+    for (const [table, name, definition] of additions.filter(missing)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    }
+  });
   return db;
 }
 
-export function matchWorkspace(db, cwd) {
+export function matchWorkspace(db, cwd, { includePaused = false } = {}) {
   const current = fs.realpathSync(cwd);
-  const workspace = db.prepare('SELECT root, mode FROM workspaces ORDER BY length(root) DESC').all()
+  const workspace = db.prepare('SELECT root, mode, enabled FROM workspaces ORDER BY length(root) DESC').all()
     .find(workspace => contains(workspace.root, current));
+  if (!workspace?.enabled && !includePaused) return undefined;
   if (workspace?.mode === 'git' && path.relative(workspace.root, current) &&
       path.relative(workspace.root, workspaceFor(current).root)) return undefined;
   return workspace;
+}
+
+export function enableWorkspace(db, { root, mode }) {
+  db.prepare(`INSERT INTO workspaces (root, mode, enabled) VALUES (?, ?, 1)
+    ON CONFLICT (root) DO UPDATE SET mode = excluded.mode, enabled = 1`).run(root, mode);
+}
+
+export function listWorkspaces(db) {
+  return db.prepare('SELECT root, mode, enabled FROM workspaces ORDER BY enabled DESC, root').all()
+    .map(workspace => ({ ...workspace, enabled: Boolean(workspace.enabled) }));
 }
 
 export function turnKey(session, turn) {
@@ -80,11 +98,15 @@ function transaction(db, work) {
 
 export function disableWorkspace(db, root) {
   transaction(db, () => {
-    db.prepare('DELETE FROM workspaces WHERE root = ?').run(root);
+    db.prepare('UPDATE workspaces SET enabled = 0 WHERE root = ?').run(root);
     db.prepare(`UPDATE turns SET status = 'incomplete', message = '工作区记录已停用', baseline = NULL
       WHERE root = ? AND status = 'running'`).run(root);
     db.prepare('UPDATE turns SET baseline = NULL WHERE root = ? AND baseline IS NOT NULL').run(root);
   });
+}
+
+export function recordModelOutcome(db, id, failed) {
+  db.prepare('UPDATE turns SET model_failed = ? WHERE id = ? AND status = ?').run(Number(failed), id, 'running');
 }
 
 function expire(db, started, session) {
@@ -98,7 +120,7 @@ export function startTurn(db, turn, baseline, error, started) {
   const data = baseline && pack(baseline);
   transaction(db, () => {
     if (readTurn(db, turn.id)) return;
-    if (!db.prepare('SELECT 1 FROM workspaces WHERE root = ?').get(turn.root)) return;
+    if (!db.prepare('SELECT 1 FROM workspaces WHERE root = ? AND enabled = 1').get(turn.root)) return;
     expire(db, started, turn.session);
     db.prepare(`INSERT INTO turns (id, root, mode, session, turn, status, started, baseline, message)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -108,6 +130,7 @@ export function startTurn(db, turn, baseline, error, started) {
 }
 
 function prune(db) {
+  db.exec("DELETE FROM turns WHERE status <> 'running' AND model_failed = 1");
   db.prepare(`DELETE FROM turns WHERE id IN (
     SELECT id FROM turns WHERE status <> 'running' ORDER BY started DESC, id DESC LIMIT -1 OFFSET ?
   )`).run(HISTORY_LIMIT);
@@ -127,8 +150,8 @@ export function finishTurn(db, turn, status, result, message, finished) {
   const data = result && pack(result);
   const summary = result && JSON.stringify(fileSummary(result));
   transaction(db, () => {
-    if (!db.prepare('SELECT 1 FROM workspaces WHERE root = ?').get(turn.root)) return;
-    db.prepare(`UPDATE turns SET status = ?, result = ?, summary = ?, message = ?, finished = ?
+    if (!db.prepare('SELECT 1 FROM workspaces WHERE root = ? AND enabled = 1').get(turn.root)) return;
+    db.prepare(`UPDATE turns SET status = ?, result = ?, summary = ?, message = ?, finished = ?, model_failed = 0
       WHERE id = ? AND baseline IS NOT NULL AND (finished IS NULL OR finished <= ?)`)
       .run(status, data, summary, message, finished, turn.id, finished);
     prune(db);
@@ -151,8 +174,8 @@ export function publicTurn(row) {
 }
 
 export function overview(db) {
-  const workspaces = db.prepare('SELECT root, mode FROM workspaces ORDER BY root').all();
+  const workspaces = listWorkspaces(db);
   const turns = db.prepare(`SELECT id, root, session, turn, status, started, finished, message, summary
-    FROM turns ORDER BY started DESC, id DESC LIMIT ?`).all(HISTORY_LIMIT);
+    FROM turns WHERE model_failed = 0 ORDER BY started DESC, id DESC LIMIT ?`).all(HISTORY_LIMIT);
   return { workspaces, turns: turns.map(publicTurn) };
 }

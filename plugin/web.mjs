@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { git } from './snapshot.mjs';
-import { fileSummary, overview, publicTurn, readTurn, unpack } from './store.mjs';
+import { git, workspaceFor } from './snapshot.mjs';
+import { disableWorkspace, enableWorkspace, fileSummary, listWorkspaces, overview, publicTurn, readTurn, unpack } from './store.mjs';
 
 const resources = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -11,7 +11,7 @@ const resources = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
-function displayFile(change, directory) {
+export function displayFile(change, directory) {
   const { old, next } = change;
   const details = { oldKind: old?.kind, newKind: next?.kind, oldMode: old?.exec, newMode: next?.exec };
   if (old?.note === 'limit' || next?.note === 'limit') return { ...details, note: 'limit' };
@@ -41,6 +41,47 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+async function requestJson(request) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+    return { status: 415, error: '请从设置页面提交' };
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size <= 16_384) chunks.push(chunk);
+  }
+  if (size > 16_384) return { status: 413, error: '请求过长' };
+  try {
+    return { input: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+  } catch {
+    return { status: 400, error: '无效请求' };
+  }
+}
+
+function changeWorkspace(input, response, db) {
+  const { action, root } = input ?? {};
+  if (!['add', 'resume', 'pause'].includes(action) || typeof root !== 'string' || !path.isAbsolute(root)) {
+    return json(response, 400, { error: '请输入工作区的绝对目录路径' });
+  }
+  const previous = action === 'add' ? null : db.prepare('SELECT root, mode FROM workspaces WHERE root = ?').get(root);
+  if (action !== 'add' && !previous) return json(response, 404, { error: '工作区不存在' });
+  if (action === 'pause') {
+    disableWorkspace(db, previous.root);
+  } else {
+    try {
+      if (previous && !fs.statSync(previous.root).isDirectory()) throw new Error('该路径已不是一个目录');
+      enableWorkspace(db, previous ?? workspaceFor(root));
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) {
+        return json(response, 400, { error: '无法打开此目录，请检查路径和访问权限' });
+      }
+      return json(response, 400, { error: error.message });
+    }
+  }
+  return json(response, 200, { workspaces: listWorkspaces(db) });
+}
+
 function scanLive({ root, mode, baseline }, directory) {
   return new Promise(resolve => {
     const worker = new Worker(new URL('./live-preview.mjs', import.meta.url), {
@@ -60,7 +101,7 @@ function scanLive({ root, mode, baseline }, directory) {
   });
 }
 
-export function createWebServer(db, directory) {
+export function createTurnReader(directory) {
   let liveCache;
   async function getResult(turn) {
     if (turn.result) return { result: unpack(turn.result), liveError: null };
@@ -78,6 +119,26 @@ export function createWebServer(db, directory) {
     return active.promise;
   }
 
+  return async function read(db, id) {
+    let row = readTurn(db, id);
+    if (!row || row.model_failed) return null;
+    let view = await getResult(row);
+    if (row.status === 'running') {
+      const updated = readTurn(db, id);
+      if (!updated || updated.model_failed) return null;
+      if (updated.status !== row.status) {
+        row = updated;
+        view = await getResult(row);
+      }
+    }
+    return { row, ...view };
+  };
+}
+
+export function createWebServer(db, directory, { uninstall } = {}) {
+  const read = createTurnReader(directory);
+  let canUninstall = typeof uninstall === 'function';
+
   const server = http.createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
@@ -86,13 +147,11 @@ export function createWebServer(db, directory) {
     const port = server.address()?.port;
     const host = request.headers.host;
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return json(response, 403, { error: '仅支持本机访问' });
-    if (request.method !== 'GET') return json(response, 405, { error: '只读服务' });
-
     try {
       const url = new URL(request.url, `http://${host}`);
       if (url.origin !== `http://${host}`) return json(response, 403, { error: '无效请求来源' });
       const resource = resources.get(url.pathname);
-      if (resource) {
+      if (request.method === 'GET' && resource) {
         const [name, type] = resource;
         const body = fs.readFileSync(new URL(`./web/${name}`, import.meta.url));
         response.writeHead(200, { 'Content-Type': type });
@@ -103,22 +162,25 @@ export function createWebServer(db, directory) {
           ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'])) {
         return json(response, 403, { error: '无效请求来源' });
       }
-      if (url.pathname === '/api/turns') return json(response, 200, overview(db));
+      if (request.method === 'POST' && ['/api/workspaces', '/api/installation'].includes(url.pathname)) {
+        if (request.headers.origin !== url.origin) return json(response, 403, { error: '无效请求来源' });
+        const { input, status, error } = await requestJson(request);
+        if (status) return json(response, status, { error });
+        if (url.pathname === '/api/workspaces') return changeWorkspace(input, response, db);
+        if (!canUninstall) return json(response, 409, { error: '当前网页不能卸载插件' });
+        if (input?.action !== 'uninstall' || input?.confirm !== true) return json(response, 400, { error: '确认后才能卸载' });
+        await uninstall();
+        canUninstall = false;
+        return json(response, 200, { uninstalled: true });
+      }
+      if (request.method !== 'GET') return json(response, 405, { error: '不支持此请求方法' });
+      if (url.pathname === '/api/turns') return json(response, 200, { ...overview(db), canUninstall });
       const match = /^\/api\/turns\/([a-f0-9]{64})(\/file)?$/.exec(url.pathname);
       if (!match) return json(response, 404, { error: '页面不存在' });
-      let row = readTurn(db, match[1]);
-      if (!row) return json(response, 404, { error: '回合不存在或已过期' });
-      let view = await getResult(row);
-      if (row.status === 'running') {
-        const updated = readTurn(db, row.id);
-        if (!updated) return json(response, 404, { error: '回合不存在或已过期' });
-        if (updated.status !== row.status) {
-          row = updated;
-          view = await getResult(row);
-        }
-      }
+      const view = await read(db, match[1]);
       if (response.destroyed) return;
-      const { result, liveError } = view;
+      if (!view) return json(response, 404, { error: '回合不存在或已过期' });
+      const { row, result, liveError } = view;
       if (match[2]) {
         const file = result?.files.find(change => change.name === url.searchParams.get('path'));
         return file ? json(response, 200, displayFile(file, directory)) : json(response, 404, { error: '文件差异已不可用' });

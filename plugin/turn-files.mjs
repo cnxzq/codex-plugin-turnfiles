@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compare, snapshot, workspaceFor } from './snapshot.mjs';
-import { dataDirectory, disableWorkspace, fileSummary, finishTurn, matchWorkspace, openStore, readTurn, startTurn, turnKey, unpack } from './store.mjs';
+import { dataDirectory, disableWorkspace, enableWorkspace, fileSummary, finishTurn, listWorkspaces, matchWorkspace, openStore, readTurn, recordModelOutcome, startTurn, turnKey, unpack } from './store.mjs';
 import { createWebServer } from './web.mjs';
 
 const DEFAULT_PORT = 4317;
@@ -10,7 +10,8 @@ const DEFAULT_PORT = 4317;
 function runHook(directory) {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   const { session_id: session, turn_id: turn, hook_event_name: event, cwd } = input;
-  if (!['UserPromptSubmit', 'Stop', 'Interrupt'].includes(event)) return {};
+  if (!['UserPromptSubmit', 'PostModelRequest', 'Stop', 'Interrupt'].includes(event)) return {};
+  if (event === 'PostModelRequest' && (input.agent_id || input.agent_type || !['completed', 'failed'].includes(input.status))) return {};
   if (![session, turn, cwd].every(value => typeof value === 'string' && value.length > 0)) {
     return { systemMessage: 'Turn Files：当前 Codex 未提供完整的回合信息。' };
   }
@@ -19,6 +20,10 @@ function runHook(directory) {
   try {
     const started = Date.now();
     const id = turnKey(session, turn);
+    if (event === 'PostModelRequest') {
+      recordModelOutcome(db, id, input.status === 'failed');
+      return {};
+    }
     const row = readTurn(db, id);
     const workspace = row ?? matchWorkspace(db, cwd);
     if (!workspace) return {};
@@ -62,7 +67,7 @@ const help = `用法  node plugin/turn-files.mjs <命令>
   serve [端口]    启动本地只读网页，默认端口 4317
 `;
 
-export async function main([command, argument, ...extra] = process.argv.slice(2)) {
+export async function main([command, argument, ...extra] = process.argv.slice(2), options = {}) {
   const directory = dataDirectory();
   if (command === 'hook') {
     let output;
@@ -89,7 +94,7 @@ export async function main([command, argument, ...extra] = process.argv.slice(2)
         db.close();
         throw new Error('端口必须在 1 到 65535 之间');
       }
-      const server = createWebServer(db, directory);
+      const server = createWebServer(db, directory, options);
       server.once('error', error => {
         db.close();
         process.exitCode = 1;
@@ -101,18 +106,18 @@ export async function main([command, argument, ...extra] = process.argv.slice(2)
     try {
       if (command === 'status') {
         console.log(`数据目录  ${directory}`);
-        const rows = db.prepare('SELECT root, mode FROM workspaces ORDER BY root').all();
-        for (const { root, mode } of rows) console.log(`${mode}  ${root}`);
+        const rows = listWorkspaces(db);
+        for (const { root, mode, enabled } of rows) console.log(`${enabled ? '监听中' : '已停止'}  ${mode}  ${root}`);
         if (!rows.length) console.log('尚未启用工作区');
         return;
       }
       const cwd = path.resolve(argument ?? '.');
       if (command === 'enable') {
         const workspace = workspaceFor(cwd);
-        db.prepare('INSERT OR REPLACE INTO workspaces (root, mode) VALUES (?, ?)').run(workspace.root, workspace.mode);
+        enableWorkspace(db, workspace);
         console.log(`已启用  ${workspace.root}`);
       } else {
-        const workspace = db.prepare('SELECT root FROM workspaces WHERE root = ?').get(cwd) ?? matchWorkspace(db, cwd);
+        const workspace = db.prepare('SELECT root FROM workspaces WHERE root = ?').get(cwd) ?? matchWorkspace(db, cwd, { includePaused: true });
         if (!workspace) throw new Error('此目录未启用记录');
         disableWorkspace(db, workspace.root);
         console.log(`已停用  ${workspace.root}`);

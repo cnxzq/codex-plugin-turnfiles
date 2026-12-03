@@ -3,6 +3,30 @@ const stateNames = { running: '进行中', completed: '已完成', interrupted: 
 const changeNames = { added: '新增', modified: '修改', deleted: '删除' };
 const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
 const directoryName = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+
+function applyTheme() {
+  const selection = get('theme').value;
+  document.documentElement.dataset.theme = selection === 'system' ? (systemTheme.matches ? 'dark' : 'light') : selection;
+}
+
+try {
+  const savedTheme = localStorage.getItem('turn-files-theme');
+  if (['light', 'dark'].includes(savedTheme)) get('theme').value = savedTheme;
+} catch {
+  // The page can still be used if the browser disallows local storage.
+}
+get('theme').addEventListener('change', () => {
+  applyTheme();
+  try {
+    localStorage.setItem('turn-files-theme', get('theme').value);
+  } catch {
+    // Keep the selected theme for this page even without persistence.
+  }
+});
+systemTheme.addEventListener('change', applyTheme);
+applyTheme();
+
 let epoch = 0;
 let project = '';
 let turnId = /^[a-f0-9]{64}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : '';
@@ -16,6 +40,8 @@ let archivedPatch;
 let controller;
 let refreshTimer;
 let emptyKey;
+let workspaceKey;
+let workspaceMutation = false;
 
 function element(tag, content, className = '') {
   const node = document.createElement(tag);
@@ -38,8 +64,9 @@ function showNote(id, text) {
 
 function showEmpty(data, problem = '') {
   const empty = get('empty');
-  const enabled = (data.workspaces ?? []).filter(item => !project || item.root === project);
-  const key = JSON.stringify([Boolean(problem), enabled]);
+  const visible = (data.workspaces ?? []).filter(item => !project || item.root === project);
+  const enabled = visible.filter(item => item.enabled);
+  const key = JSON.stringify([Boolean(problem), visible]);
   if (key === emptyKey) return;
   emptyKey = key;
   if (problem) {
@@ -51,11 +78,16 @@ function showEmpty(data, problem = '') {
     return;
   }
   if (!enabled.length) {
+    const manage = element('button', '管理工作区', 'manage-button');
+    manage.type = 'button';
+    manage.addEventListener('click', () => {
+      get('workspace-panel').open = true;
+      get(project ? 'workspace-list' : 'workspace-directory').scrollIntoView({ block: 'nearest' });
+    });
     empty.replaceChildren(
-      element('h2', '启用工作区记录'),
-      element('p', '在项目的终端里运行下方命令。若已安装插件，也可以用 turn-files enable。'),
-      element('code', 'turn-files setup'),
-      element('p', '然后在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
+      element('h2', visible.length ? '监听已停止' : '启用工作区记录'),
+      element('p', visible.length ? '恢复后，Codex 的新回合会继续记录。' : '在「工作区监听」中添加项目目录，再在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
+      manage,
     );
     return;
   }
@@ -66,6 +98,82 @@ function showEmpty(data, problem = '') {
     element('p', '首次安装或更新后，请在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
     element('p', '在已启用的项目里发起新回合，文件变更会自动出现。'),
   );
+}
+
+async function changeWorkspace(action, root) {
+  if (workspaceMutation) return;
+  workspaceMutation = true;
+  const submit = get('workspace-form').querySelector('button');
+  submit.disabled = true;
+  showNote('workspace-message', '正在保存…');
+  try {
+    const response = await fetch('/api/workspaces', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, root }), signal: AbortSignal.timeout(12_000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    if (action === 'add') {
+      get('workspace-directory').value = '';
+      project = '';
+      latest = true;
+    }
+    showNote('workspace-message', action === 'pause' ? '已停止监听，历史记录仍可查看。' : '已启用，新的回合将自动记录。');
+    showWorkspaceSettings(result.workspaces);
+    void refresh();
+  } catch (error) {
+    showNote('workspace-message', error.message);
+  } finally {
+    workspaceMutation = false;
+    submit.disabled = false;
+  }
+}
+
+async function uninstallPlugin() {
+  if (!window.confirm('卸载 Codex 中的 Turn Files？已保存的历史仍可在此网页查看。')) return;
+  const button = get('uninstall');
+  button.disabled = true;
+  showNote('uninstall-message', '正在卸载…');
+  try {
+    const response = await fetch('/api/installation', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'uninstall', confirm: true }), signal: AbortSignal.timeout(60_000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    get('uninstall-panel').hidden = true;
+    showNote('uninstall-message', '已卸载。重新打开 Codex 后停止记录。历史仍可浏览。');
+  } catch (error) {
+    showNote('uninstall-message', error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function showWorkspaceSettings(workspaces) {
+  const key = JSON.stringify(workspaces);
+  if (key === workspaceKey) return;
+  if (workspaceKey === undefined && !workspaces.length) get('workspace-panel').open = true;
+  workspaceKey = key;
+  const enabled = workspaces.filter(item => item.enabled).length;
+  const paused = workspaces.length - enabled;
+  get('workspace-count').textContent = `${enabled} 监听中 · ${paused} 已停止`;
+  const list = get('workspace-list');
+  list.replaceChildren();
+  for (const workspace of workspaces) {
+    const row = element('div', '', 'workspace-row');
+    const name = element('strong', directoryName(workspace.root));
+    const fullPath = element('div', workspace.root, 'workspace-location');
+    const status = element('span', workspace.enabled ? '监听中' : '已停止', `state ${workspace.enabled ? 'running' : ''}`);
+    const button = element('button', workspace.enabled ? '停止' : '恢复');
+    button.type = 'button';
+    button.setAttribute('aria-label', `${button.textContent} ${name.textContent} 的监听`);
+    button.addEventListener('click', () => changeWorkspace(workspace.enabled ? 'pause' : 'resume', workspace.root));
+    const actions = element('div', '', 'workspace-controls');
+    actions.append(status, button);
+    row.append(name, fullPath, actions);
+    list.append(row);
+  }
 }
 
 function showPatch(file, text = '') {
@@ -219,6 +327,8 @@ async function refresh() {
     const data = await load('/api/turns', signal);
     if (request !== epoch) return;
     get('connection').textContent = '本地已连接';
+    showWorkspaceSettings(data.workspaces);
+    get('uninstall-panel').hidden = !data.canUninstall;
     const turns = project ? data.turns.filter(item => item.root === project) : data.turns;
     if (!turns.some(turn => turn.id === turnId) || latest) selectTurn(turns[0]?.id ?? '');
     showHistory(data, turns);
@@ -262,6 +372,12 @@ get('project').addEventListener('change', event => {
   refresh();
 });
 get('refresh').addEventListener('click', refresh);
+get('uninstall').addEventListener('click', uninstallPlugin);
+get('workspace-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const root = get('workspace-directory').value.trim();
+  if (root) void changeWorkspace('add', root);
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(refreshTimer);
   else refresh();

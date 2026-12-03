@@ -4,16 +4,20 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { git } from '../plugin/snapshot.mjs';
 import { openStore, turnKey } from '../plugin/store.mjs';
 import { createWebServer } from '../plugin/web.mjs';
 
 const program = fileURLToPath(new URL('../plugin/turn-files.mjs', import.meta.url));
+const npmProgram = fileURLToPath(new URL('../bin/turn-files.mjs', import.meta.url));
 const manifests = JSON.parse(fs.readFileSync(new URL('../plugin/hooks/hooks.json', import.meta.url), 'utf8'));
 
-async function fixture(t, isGit = true) {
+async function fixture(t, isGit = true, options = {}) {
   const sandbox = fs.mkdtempSync(path.join(process.env.CODEX_TURN_FILES_TEST_TMP || os.tmpdir(), 'turn-files-'));
   const root = path.join(sandbox, '测试 repo');
   const directory = path.join(sandbox, 'data');
@@ -32,14 +36,15 @@ async function fixture(t, isGit = true) {
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     return result.stdout;
   };
-  const payload = (event, turn = 'one', sessionId = session, cwd = root) => JSON.stringify({
+  const payload = (event, turn = 'one', sessionId = session, cwd = root, details = {}) => JSON.stringify({
     cwd, session_id: sessionId, turn_id: turn, hook_event_name: event,
     prompt: 'never-retain-this-prompt', last_assistant_message: 'never-retain-this-response',
+    ...details,
   });
   const hook = (...args) => JSON.parse(cli(['hook'], payload(...args)));
   if (isGit) repo('init', '--quiet');
   const db = openStore(directory);
-  const server = createWebServer(db, directory);
+  const server = createWebServer(db, directory, options);
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(() => {
     server.closeAllConnections();
@@ -48,14 +53,18 @@ async function fixture(t, isGit = true) {
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
   const port = server.address().port;
+  const url = `http://127.0.0.1:${port}`;
   const get = async url => {
     const response = await fetch(`http://127.0.0.1:${port}${url}`);
     assert.equal(response.status, 200);
     return response.json();
   };
+  const post = (endpoint, body, origin = url) => fetch(`${url}${endpoint}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) }, body: JSON.stringify(body),
+  });
   const turnUrl = (turn = 'one', sessionId = session) => `/api/turns/${turnKey(sessionId, turn)}`;
   const diff = (name, turn, sessionId) => get(`${turnUrl(turn, sessionId)}/file?${new URLSearchParams({ path: name })}`);
-  return { cli, directory, diff, env, get, hook, payload, port, repo, root, turnUrl, write };
+  return { cli, directory, diff, env, get, hook, payload, port, post, repo, root, turnUrl, url, write };
 }
 
 test('Git working tree, live preview, archived diff, empty turn and privacy exclusions', async t => {
@@ -177,4 +186,100 @@ test('web server limits access to the expected origin and only exposes registere
   assert.equal(page.statusCode, 200);
   assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
   assert.equal((await request('/app.js')).statusCode, 200);
+});
+
+test('web controls can add, pause and resume a workspace without discarding history', async t => {
+  const f = await fixture(t, false);
+  const command = action => ({ action, root: f.root });
+  assert.equal((await f.post('/api/workspaces', command('add'), null)).status, 403);
+  assert.equal((await f.post('/api/workspaces', command('add'), 'https://example.org')).status, 403);
+  assert.equal((await f.post('/api/workspaces', { action: 'add', root: './relative' })).status, 400);
+  assert.equal((await f.post('/api/workspaces', command('add'))).status, 200);
+  f.hook('UserPromptSubmit', 'one', 'session-old');
+  f.write('first.txt', 'saved\n');
+  f.hook('Stop', 'one', 'session-old');
+  assert.equal((await f.post('/api/workspaces', command('pause'))).status, 200);
+  let state = await f.get('/api/turns');
+  assert.equal(state.workspaces[0].enabled, false);
+  f.hook('UserPromptSubmit', 'one', 'session-while-paused');
+  assert.equal((await f.get('/api/turns')).turns.length, 1);
+  assert.equal((await f.post('/api/workspaces', command('resume'))).status, 200);
+  f.hook('UserPromptSubmit', 'one', 'session-new');
+  state = await f.get('/api/turns');
+  assert.equal(state.workspaces[0].enabled, true);
+  assert.equal(state.turns[0].status, 'running');
+  assert.equal(state.turns[1].status, 'completed');
+  assert.match((await f.diff('first.txt', 'one', 'session-old')).patch, /\+saved/);
+});
+
+test('web uninstall rejects cross-origin and unconfirmed requests', async t => {
+  let calls = 0;
+  const f = await fixture(t, false, { uninstall: () => { calls += 1; } });
+  assert.equal((await f.get('/api/turns')).canUninstall, true);
+  const confirmed = { action: 'uninstall', confirm: true };
+  assert.equal((await f.post('/api/installation', confirmed, null)).status, 403);
+  assert.equal((await f.post('/api/installation', { action: 'uninstall' })).status, 400);
+  assert.equal(calls, 0);
+  assert.equal((await f.post('/api/installation', confirmed)).status, 200);
+  assert.equal((await f.get('/api/turns')).canUninstall, false);
+  assert.equal((await f.post('/api/installation', confirmed)).status, 409);
+  assert.equal(calls, 1);
+});
+
+test('failed model attempts are hidden, and successful retries recover the same baseline', async t => {
+  const f = await fixture(t, false);
+  f.cli(['enable']);
+  f.write('source.txt', 'original\n');
+  f.hook('UserPromptSubmit');
+  f.hook('PostModelRequest', 'one', 'session-1', f.root, { status: 'failed', agent_id: 'child' });
+  assert.equal((await f.get('/api/turns')).turns.length, 1);
+  f.hook('PostModelRequest', 'one', 'session-1', f.root, { status: 'failed' });
+  assert.equal((await f.get('/api/turns')).turns.length, 0);
+  assert.equal((await fetch(`${f.url}${f.turnUrl()}`)).status, 404);
+  f.write('source.txt', 'fixed by retry\n');
+  f.hook('PostModelRequest', 'one', 'session-1', f.root, { status: 'completed' });
+  f.hook('Stop');
+  assert.match((await f.diff('source.txt')).patch, /-original\n\+fixed by retry/);
+});
+
+test('existing workspaces remain enabled after database migration', t => {
+  const root = fs.mkdtempSync(path.join(process.env.CODEX_TURN_FILES_TEST_TMP || os.tmpdir(), 'turn-files-migrate-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'records.sqlite');
+  const old = new DatabaseSync(file);
+  old.exec('CREATE TABLE workspaces (root TEXT PRIMARY KEY, mode TEXT NOT NULL)');
+  old.prepare('INSERT INTO workspaces VALUES (?, ?)').run(root, 'directory');
+  old.close();
+  const upgraded = openStore(root);
+  try {
+    assert.equal(upgraded.prepare('SELECT enabled FROM workspaces').get().enabled, 1);
+  } finally {
+    upgraded.close();
+  }
+});
+
+test('MCP stdio lists workspaces and retrieves a paginated file list and unified diff', async t => {
+  const f = await fixture(t, false);
+  f.cli(['enable']);
+  f.hook('UserPromptSubmit');
+  f.write('1.txt', 'new\n');
+  f.write('2.txt', 'second\n');
+  f.hook('Stop');
+  const client = new Client({ name: 'turn-files-tests', version: '1.0.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ['--disable-warning=ExperimentalWarning', npmProgram, 'mcp'], env: f.env, stderr: 'pipe',
+  }));
+  const tools = await client.listTools();
+  assert.deepEqual(tools.tools.map(item => item.name), ['list_workspaces', 'list_turns', 'get_turn', 'get_file_diff']);
+  const workspaces = await client.callTool({ name: 'list_workspaces', arguments: {} });
+  assert.equal(workspaces.structuredContent.workspaces[0].enabled, true);
+  const list = await client.callTool({ name: 'list_turns', arguments: { workspace: f.root } });
+  const { id } = list.structuredContent.turns[0];
+  const turn = await client.callTool({ name: 'get_turn', arguments: { id, limit: 1 } });
+  assert.equal(turn.structuredContent.next_offset, 1);
+  const diff = await client.callTool({ name: 'get_file_diff', arguments: { id, path: '1.txt' } });
+  assert.match(diff.structuredContent.patch, /\+new/);
+  const unrelated = await client.callTool({ name: 'get_file_diff', arguments: { id, path: '../secret.txt' } });
+  assert.equal(unrelated.isError, true);
 });

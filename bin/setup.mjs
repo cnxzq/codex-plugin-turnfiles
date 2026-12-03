@@ -131,11 +131,19 @@ export function installPlugin() {
   console.log(`已安装 Turn Files ${version}`);
 }
 
-export function uninstallPlugin() {
+export function uninstallPlugin({ quiet = false } = {}) {
   const run = getCodex();
   const existing = registeredMarketplace(run);
   run('plugin', 'remove', selector, '--json');
   if (existing && onlyTurnFiles(existing.root)) run('plugin', 'marketplace', 'remove', marketplace);
-  console.log('已卸载 Codex 中的 Turn Files。回合历史仍可用 turn-files serve 查看。');
-  console.log('如有正在使用插件的 Codex 会话，请重新打开 Codex。');
+  if (!quiet) {
+    console.log('已卸载 Codex 中的 Turn Files。回合历史仍可用 turn-files serve 查看。');
+    console.log('如有正在使用插件的 Codex 会话，请重新打开 Codex。');
+  }
+}
+
+export function registerMcp({ command, args, env }) {
+  const run = getCodex();
+  run('mcp', 'add', 'turn-files', '--env', `CODEX_TURN_FILES_DATA=${env.CODEX_TURN_FILES_DATA}`, '--', command, ...args);
+  console.log('已将 turn-files MCP 添加到 Codex。重新打开 Codex 后可调用。');
 }
