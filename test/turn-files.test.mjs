@@ -82,7 +82,12 @@ test('Git working tree, live preview, archived diff, empty turn and privacy excl
   f.repo('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'inside turn');
   // A duplicate start must preserve the original baseline, including uncommitted edits.
   f.hook('UserPromptSubmit');
-  assert.deepEqual((await f.get(f.turnUrl())).counts, { added: 2, modified: 1, deleted: 1 });
+  const [firstPreview, secondPreview, overview] = await Promise.all([
+    f.get(f.turnUrl()), f.get(f.turnUrl()), f.get('/api/turns'),
+  ]);
+  assert.deepEqual(firstPreview.counts, { added: 2, modified: 1, deleted: 1 });
+  assert.deepEqual(secondPreview, firstPreview);
+  assert.equal(overview.turns[0].status, 'running');
   assert.match((await f.diff('编辑 #1.txt')).patch, /-before this turn\n\+after this turn/);
   assert.match(f.hook('Stop').systemMessage, /新增 2，修改 1，删除 1/);
   assert.equal((await f.get(f.turnUrl())).status, 'completed');

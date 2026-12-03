@@ -10,13 +10,22 @@ const DAY = 24 * 60 * 60 * 1000;
 const HISTORY_LIMIT = 100;
 const HISTORY_BYTES = 128 * 1024 * 1024;
 
-export function dataDirectory() {
-  return path.resolve(process.env.CODEX_TURN_FILES_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'turn-files'));
+export function codexHome() {
+  return path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
 }
 
-export function openStore(directory) {
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+export function dataDirectory() {
+  return path.resolve(process.env.CODEX_TURN_FILES_DATA || path.join(codexHome(), 'turn-files'));
+}
+
+export function openStore(directory, { readOnly = false } = {}) {
   const file = path.join(directory, 'records.sqlite');
+  if (readOnly) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    db.exec('PRAGMA busy_timeout = 900');
+    return db;
+  }
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const descriptor = fs.openSync(file, 'a', 0o600);
   fs.closeSync(descriptor);
   const db = new DatabaseSync(file);

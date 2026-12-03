@@ -1,0 +1,12 @@
+{
+  "name": "codex-plugin-turnfiles",
+  "version": "1.1.0",
+  "description": "Browse live and saved Codex workspace changes by turn on localhost.",
+  "type": "module",
+  "bin": {"turn-files": "bin/turn-files.mjs"},
+  "files": ["bin", "plugin", ".agents/plugins/marketplace.json"],
+  "engines": {"node": ">=22.13.0"},
+  "scripts": {"test": "node --disable-warning=ExperimentalWarning --test"},
+  "repository": {"type": "git", "url": "git+https://github.com/cnxzq/codex-plugin-turnfiles.git"},
+  "keywords": ["codex", "git", "diff"]
+}

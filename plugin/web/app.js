@@ -13,6 +13,9 @@ let appliedFiles = '';
 let appliedPatch = '';
 let archivedDetail;
 let archivedPatch;
+let controller;
+let refreshTimer;
+let emptyKey;
 
 function element(tag, content, className = '') {
   const node = document.createElement(tag);
@@ -21,8 +24,8 @@ function element(tag, content, className = '') {
   return node;
 }
 
-async function load(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(12_000) });
+async function load(url, signal) {
+  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
   const value = await response.json();
   if (!response.ok) throw new Error(value.error);
   return value;
@@ -31,6 +34,38 @@ async function load(url) {
 function showNote(id, text) {
   get(id).textContent = text;
   get(id).hidden = !text;
+}
+
+function showEmpty(data, problem = '') {
+  const empty = get('empty');
+  const enabled = (data.workspaces ?? []).filter(item => !project || item.root === project);
+  const key = JSON.stringify([Boolean(problem), enabled]);
+  if (key === emptyKey) return;
+  emptyKey = key;
+  if (problem) {
+    empty.replaceChildren(
+      element('h2', '无法读取本地记录'),
+      element('p', '确认网页服务正在运行，再点击右上角的「刷新」。'),
+      element('code', 'turn-files serve'),
+    );
+    return;
+  }
+  if (!enabled.length) {
+    empty.replaceChildren(
+      element('h2', '启用工作区记录'),
+      element('p', '在项目的终端里运行下方命令。若已安装插件，也可以用 turn-files enable。'),
+      element('code', 'turn-files setup'),
+      element('p', '然后在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
+    );
+    return;
+  }
+  const names = enabled.map(item => directoryName(item.root)).join('、');
+  empty.replaceChildren(
+    element('h2', '等待第一轮记录'),
+    element('p', `已启用的工作区  ${names}`),
+    element('p', '首次安装或更新后，请在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
+    element('p', '在已启用的项目里发起新回合，文件变更会自动出现。'),
+  );
 }
 
 function showPatch(file, text = '') {
@@ -175,9 +210,13 @@ function showDetail(turn) {
 }
 
 async function refresh() {
+  clearTimeout(refreshTimer);
+  controller?.abort();
+  controller = new AbortController();
+  const { signal } = controller;
   const request = ++epoch;
   try {
-    const data = await load('/api/turns');
+    const data = await load('/api/turns', signal);
     if (request !== epoch) return;
     get('connection').textContent = '本地已连接';
     const turns = project ? data.turns.filter(item => item.root === project) : data.turns;
@@ -186,21 +225,19 @@ async function refresh() {
     get('empty').hidden = Boolean(turnId);
     get('detail').hidden = !turnId;
     if (!turnId) {
-      get('empty').textContent = data.workspaces.length
-        ? '发起一轮 Codex 对话后，文件变更会显示在这里。'
-        : '先为工作区启用记录，再发起一轮 Codex 对话。';
+      showEmpty(data);
     } else {
       const url = `/api/turns/${turnId}`;
       const record = turns.find(item => item.id === turnId);
       const key = record.status === 'running' ? null : JSON.stringify([turnId, record.status, record.finished, record.message]);
-      const turn = key && archivedDetail?.key === key ? archivedDetail.turn : await load(url);
+      const turn = key && archivedDetail?.key === key ? archivedDetail.turn : await load(url, signal);
       if (request !== epoch) return;
       if (key && turn.status === record.status) archivedDetail = { key, turn };
       showDetail(turn);
       if (fileName) {
         const selected = fileName;
         const file = key && archivedPatch?.key === key && archivedPatch.path === selected
-          ? archivedPatch.file : await load(`${url}/file?${new URLSearchParams({ path: selected })}`);
+          ? archivedPatch.file : await load(`${url}/file?${new URLSearchParams({ path: selected })}`, signal);
         if (request !== epoch || selected !== fileName) return;
         if (key && turn.status === record.status) archivedPatch = { key, path: selected, file };
         showPatch(file);
@@ -211,6 +248,9 @@ async function refresh() {
     if (request !== epoch) return;
     get('connection').textContent = '刷新未完成';
     showNote('problem', error.message);
+    if (!turnId) showEmpty({}, error.message);
+  } finally {
+    if (request === epoch && !document.hidden) refreshTimer = setTimeout(refresh, 5000);
   }
 }
 
@@ -222,6 +262,8 @@ get('project').addEventListener('change', event => {
   refresh();
 });
 get('refresh').addEventListener('click', refresh);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(refreshTimer);
+  else refresh();
+});
 refresh();

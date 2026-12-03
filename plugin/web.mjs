@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { compare, git, snapshot } from './snapshot.mjs';
+import { Worker } from 'node:worker_threads';
+import { git } from './snapshot.mjs';
 import { fileSummary, overview, publicTurn, readTurn, unpack } from './store.mjs';
 
 const resources = new Map([
@@ -40,22 +41,44 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+function scanLive({ root, mode, baseline }, directory) {
+  return new Promise(resolve => {
+    const worker = new Worker(new URL('./live-preview.mjs', import.meta.url), {
+      workerData: { workspace: { root, mode }, directory, baseline },
+    });
+    const until = setTimeout(() => {
+      void worker.terminate();
+      finish({ result: null, liveError: '实时扫描超时，请稍后刷新。' });
+    }, 6000);
+    function finish(value) {
+      clearTimeout(until);
+      resolve(value);
+    }
+    worker.once('message', finish);
+    worker.once('error', error => finish({ result: null, liveError: error.message }));
+    worker.once('exit', () => finish({ result: null, liveError: '实时扫描已退出。' }));
+  });
+}
+
 export function createWebServer(db, directory) {
   let liveCache;
-  function getResult(turn) {
+  async function getResult(turn) {
     if (turn.result) return { result: unpack(turn.result), liveError: null };
     if (publicTurn(turn).status !== 'running' || !turn.baseline) return { result: null, liveError: null };
-    if (liveCache?.id === turn.id && Date.now() - liveCache.at < 3000) return liveCache;
-    try {
-      liveCache = { result: compare(unpack(turn.baseline), snapshot(turn, directory, 2300)), liveError: null };
-    } catch (error) {
-      liveCache = { result: null, liveError: error.message };
+    if (liveCache?.id === turn.id && (liveCache.pending || Date.now() - liveCache.at < 2500)) return liveCache.promise;
+    if (liveCache?.pending) {
+      return { result: null, liveError: '另一个回合正在生成预览，请稍后刷新。' };
     }
-    Object.assign(liveCache, { id: turn.id, at: Date.now() });
-    return liveCache;
+    const active = { id: turn.id, pending: true };
+    liveCache = active;
+    active.promise = scanLive(turn, directory).finally(() => {
+      active.pending = false;
+      active.at = Date.now();
+    });
+    return active.promise;
   }
 
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -83,9 +106,19 @@ export function createWebServer(db, directory) {
       if (url.pathname === '/api/turns') return json(response, 200, overview(db));
       const match = /^\/api\/turns\/([a-f0-9]{64})(\/file)?$/.exec(url.pathname);
       if (!match) return json(response, 404, { error: '页面不存在' });
-      const row = readTurn(db, match[1]);
+      let row = readTurn(db, match[1]);
       if (!row) return json(response, 404, { error: '回合不存在或已过期' });
-      const { result, liveError } = getResult(row);
+      let view = await getResult(row);
+      if (row.status === 'running') {
+        const updated = readTurn(db, row.id);
+        if (!updated) return json(response, 404, { error: '回合不存在或已过期' });
+        if (updated.status !== row.status) {
+          row = updated;
+          view = await getResult(row);
+        }
+      }
+      if (response.destroyed) return;
+      const { result, liveError } = view;
       if (match[2]) {
         const file = result?.files.find(change => change.name === url.searchParams.get('path'));
         return file ? json(response, 200, displayFile(file, directory)) : json(response, 404, { error: '文件差异已不可用' });
