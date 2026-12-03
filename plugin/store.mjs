@@ -1,0 +1,149 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { contains, workspaceFor } from './snapshot.mjs';
+
+const DAY = 24 * 60 * 60 * 1000;
+const HISTORY_LIMIT = 100;
+const HISTORY_BYTES = 128 * 1024 * 1024;
+
+export function dataDirectory() {
+  return path.resolve(process.env.CODEX_TURN_FILES_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'turn-files'));
+}
+
+export function openStore(directory) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, 'records.sqlite');
+  const descriptor = fs.openSync(file, 'a', 0o600);
+  fs.closeSync(descriptor);
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA busy_timeout = 900;
+    PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
+    CREATE TABLE IF NOT EXISTS workspaces (root TEXT PRIMARY KEY, mode TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS turns (
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, mode TEXT NOT NULL,
+      session TEXT NOT NULL, turn TEXT NOT NULL, status TEXT NOT NULL,
+      started INTEGER NOT NULL, finished INTEGER, message TEXT, summary TEXT,
+      baseline BLOB, result BLOB
+    );
+    CREATE INDEX IF NOT EXISTS turns_recent ON turns(started DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS turns_session ON turns(session);
+  `);
+  return db;
+}
+
+export function matchWorkspace(db, cwd) {
+  const current = fs.realpathSync(cwd);
+  const workspace = db.prepare('SELECT root, mode FROM workspaces ORDER BY length(root) DESC').all()
+    .find(workspace => contains(workspace.root, current));
+  if (workspace?.mode === 'git' && path.relative(workspace.root, current) &&
+      path.relative(workspace.root, workspaceFor(current).root)) return undefined;
+  return workspace;
+}
+
+export function turnKey(session, turn) {
+  return createHash('sha256').update(JSON.stringify([session, turn])).digest('hex');
+}
+
+export function pack(value) {
+  return gzipSync(JSON.stringify(value), { level: 1 });
+}
+
+export function unpack(value) {
+  return JSON.parse(gunzipSync(value).toString('utf8'));
+}
+
+function transaction(db, work) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    work();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function disableWorkspace(db, root) {
+  transaction(db, () => {
+    db.prepare('DELETE FROM workspaces WHERE root = ?').run(root);
+    db.prepare(`UPDATE turns SET status = 'incomplete', message = '工作区记录已停用', baseline = NULL
+      WHERE root = ? AND status = 'running'`).run(root);
+    db.prepare('UPDATE turns SET baseline = NULL WHERE root = ? AND baseline IS NOT NULL').run(root);
+  });
+}
+
+function expire(db, started, session) {
+  db.prepare(`UPDATE turns SET status = 'incomplete', message = '未收到结束事件', baseline = NULL
+    WHERE status = 'running' AND (started < ? OR session = ?)`).run(started - DAY, session);
+  db.prepare(`UPDATE turns SET baseline = NULL WHERE baseline IS NOT NULL AND status <> 'running'
+    AND (started < ? OR session = ?)`).run(started - DAY, session);
+}
+
+export function startTurn(db, turn, baseline, error, started) {
+  const data = baseline && pack(baseline);
+  transaction(db, () => {
+    if (readTurn(db, turn.id)) return;
+    if (!db.prepare('SELECT 1 FROM workspaces WHERE root = ?').get(turn.root)) return;
+    expire(db, started, turn.session);
+    db.prepare(`INSERT INTO turns (id, root, mode, session, turn, status, started, baseline, message)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(turn.id, turn.root, turn.mode, turn.session, turn.turn, data ? 'running' : 'incomplete', started, data, error);
+    prune(db);
+  });
+}
+
+function prune(db) {
+  db.prepare(`DELETE FROM turns WHERE id IN (
+    SELECT id FROM turns WHERE status <> 'running' ORDER BY started DESC, id DESC LIMIT -1 OFFSET ?
+  )`).run(HISTORY_LIMIT);
+  db.prepare(`DELETE FROM turns WHERE id IN (
+    SELECT id FROM (SELECT id, sum(coalesce(length(result), 0) + coalesce(length(baseline), 0))
+      OVER (ORDER BY started DESC, id DESC) AS bytes FROM turns WHERE status <> 'running') WHERE bytes > ?
+  )`).run(HISTORY_BYTES);
+}
+
+export function fileSummary(result) {
+  const counts = { added: 0, modified: 0, deleted: 0 };
+  for (const file of result.files) counts[file.status] += 1;
+  return { counts, warnings: result.warnings };
+}
+
+export function finishTurn(db, turn, status, result, message, finished) {
+  const data = result && pack(result);
+  const summary = result && JSON.stringify(fileSummary(result));
+  transaction(db, () => {
+    if (!db.prepare('SELECT 1 FROM workspaces WHERE root = ?').get(turn.root)) return;
+    db.prepare(`UPDATE turns SET status = ?, result = ?, summary = ?, message = ?, finished = ?
+      WHERE id = ? AND baseline IS NOT NULL AND (finished IS NULL OR finished <= ?)`)
+      .run(status, data, summary, message, finished, turn.id, finished);
+    prune(db);
+  });
+}
+
+export function readTurn(db, id) {
+  return db.prepare('SELECT * FROM turns WHERE id = ?').get(id);
+}
+
+export function publicTurn(row) {
+  const expired = row.status === 'running' && row.started < Date.now() - DAY;
+  return {
+    id: row.id, root: row.root, session: row.session, turn: row.turn,
+    started: row.started, finished: row.finished,
+    status: expired ? 'incomplete' : row.status,
+    message: expired ? '未收到结束事件' : row.message,
+    ...row.summary && JSON.parse(row.summary),
+  };
+}
+
+export function overview(db) {
+  const workspaces = db.prepare('SELECT root, mode FROM workspaces ORDER BY root').all();
+  const turns = db.prepare(`SELECT id, root, session, turn, status, started, finished, message, summary
+    FROM turns ORDER BY started DESC, id DESC LIMIT ?`).all(HISTORY_LIMIT);
+  return { workspaces, turns: turns.map(publicTurn) };
+}

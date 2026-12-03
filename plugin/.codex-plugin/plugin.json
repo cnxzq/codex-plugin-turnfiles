@@ -1,0 +1,8 @@
+{
+  "name": "turn-files",
+  "version": "1.0.0",
+  "description": "Record workspace changes by Codex turn and browse live and historical diffs on localhost.",
+  "hooks": "./hooks/hooks.json",
+  "requires_local_executor": true,
+  "interface": {"displayName": "Turn Files"}
+}

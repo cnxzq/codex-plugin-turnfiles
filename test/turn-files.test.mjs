@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { git } from '../plugin/snapshot.mjs';
+import { openStore, turnKey } from '../plugin/store.mjs';
+import { createWebServer } from '../plugin/web.mjs';
+
+const program = fileURLToPath(new URL('../plugin/turn-files.mjs', import.meta.url));
+const manifests = JSON.parse(fs.readFileSync(new URL('../plugin/hooks/hooks.json', import.meta.url), 'utf8'));
+
+async function fixture(t, isGit = true) {
+  const sandbox = fs.mkdtempSync(path.join(process.env.CODEX_TURN_FILES_TEST_TMP || os.tmpdir(), 'turn-files-'));
+  const root = path.join(sandbox, '测试 repo');
+  const directory = path.join(sandbox, 'data');
+  fs.mkdirSync(root);
+  const env = { ...process.env, CODEX_TURN_FILES_DATA: directory };
+  const session = 'session-1';
+  const write = (name, text) => fs.writeFileSync(path.join(root, name), text);
+  const repo = (...args) => {
+    const result = git(args, root);
+    assert.equal(result.status, 0, result.stderr.toString());
+  };
+  const cli = (args, input) => {
+    const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', program, ...args], {
+      cwd: root, env, input, encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    return result.stdout;
+  };
+  const payload = (event, turn = 'one', sessionId = session, cwd = root) => JSON.stringify({
+    cwd, session_id: sessionId, turn_id: turn, hook_event_name: event,
+    prompt: 'never-retain-this-prompt', last_assistant_message: 'never-retain-this-response',
+  });
+  const hook = (...args) => JSON.parse(cli(['hook'], payload(...args)));
+  if (isGit) repo('init', '--quiet');
+  const db = openStore(directory);
+  const server = createWebServer(db, directory);
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    db.close();
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+  const port = server.address().port;
+  const get = async url => {
+    const response = await fetch(`http://127.0.0.1:${port}${url}`);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const turnUrl = (turn = 'one', sessionId = session) => `/api/turns/${turnKey(sessionId, turn)}`;
+  const diff = (name, turn, sessionId) => get(`${turnUrl(turn, sessionId)}/file?${new URLSearchParams({ path: name })}`);
+  return { cli, directory, diff, env, get, hook, payload, port, repo, root, turnUrl, write };
+}
+
+test('Git working tree, live preview, archived diff, empty turn and privacy exclusions', async t => {
+  const f = await fixture(t);
+  f.write('.gitignore', 'ignored.txt\n');
+  f.write('编辑 #1.txt', 'committed\n');
+  f.write('remove.txt', '原内容\n');
+  f.repo('add', '.');
+  f.repo('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'baseline');
+  f.write('编辑 #1.txt', 'before this turn\n');
+  f.write('pre-existing.txt', 'already present\n');
+  f.hook('UserPromptSubmit');
+  assert.deepEqual((await f.get('/api/turns')).turns, []);
+  f.cli(['enable']);
+  assert.deepEqual(f.hook('UserPromptSubmit'), {});
+  assert.equal((await f.get('/api/turns')).turns[0].status, 'running');
+  f.write('编辑 #1.txt', 'after this turn\n');
+  f.write('new.txt', '<img src=x onerror=alert(1)>\n');
+  f.write('empty.txt', '');
+  f.write('ignored.txt', 'ignored\n');
+  f.write('.env', 'private\n');
+  fs.unlinkSync(path.join(f.root, 'remove.txt'));
+  f.repo('add', '-A');
+  f.repo('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'inside turn');
+  // A duplicate start must preserve the original baseline, including uncommitted edits.
+  f.hook('UserPromptSubmit');
+  assert.deepEqual((await f.get(f.turnUrl())).counts, { added: 2, modified: 1, deleted: 1 });
+  assert.match((await f.diff('编辑 #1.txt')).patch, /-before this turn\n\+after this turn/);
+  assert.match(f.hook('Stop').systemMessage, /新增 2，修改 1，删除 1/);
+  assert.equal((await f.get(f.turnUrl())).status, 'completed');
+  assert.match((await f.diff('remove.txt')).patch, /-原内容/);
+  assert.equal((await f.diff('empty.txt')).patch, '');
+  assert.match((await f.diff('new.txt')).patch, /\+<img src=x onerror=alert\(1\)>/);
+  f.write('编辑 #1.txt', 'changed later\n');
+  assert.match((await f.diff('编辑 #1.txt')).patch, /\+after this turn/);
+  f.hook('UserPromptSubmit', 'two');
+  f.hook('Stop', 'two');
+  assert.deepEqual((await f.get(f.turnUrl('two'))).counts, { added: 0, modified: 0, deleted: 0 });
+  assert.equal((await f.get('/api/turns')).turns.length, 2);
+  assert.doesNotMatch(JSON.stringify(await f.get('/api/turns')), /never-retain/);
+  f.cli(['disable']);
+  f.hook('UserPromptSubmit', 'three');
+  assert.equal((await f.get('/api/turns')).turns.length, 2);
+});
+
+test('plain folder, independent sessions, repeated Stop and interrupted or incomplete turns', async t => {
+  const f = await fixture(t, false);
+  f.cli(['enable']);
+  f.hook('UserPromptSubmit');
+  f.write('file.bin', Buffer.from([0, 0xff, 12]));
+  f.hook('UserPromptSubmit', 'one', 'another-session');
+  f.write('source.txt', 'first iteration\n');
+  f.hook('Stop');
+  f.write('source.txt', 'second iteration\n');
+  f.hook('Stop');
+  assert.match((await f.diff('source.txt')).patch, /\+second iteration/);
+  assert.equal((await f.diff('file.bin')).note, 'binary');
+  f.hook('Interrupt', 'one', 'another-session');
+  const alternate = await f.get(f.turnUrl('one', 'another-session'));
+  assert.equal(alternate.status, 'interrupted');
+  assert.deepEqual(alternate.counts, { added: 1, modified: 0, deleted: 0 });
+  f.hook('Stop', 'missing-start');
+  assert.equal((await f.get(f.turnUrl('missing-start'))).status, 'incomplete');
+  f.hook('UserPromptSubmit', 'lost-stop');
+  f.hook('UserPromptSubmit', 'next');
+  assert.equal((await f.get(f.turnUrl('lost-stop'))).message, '未收到结束事件');
+});
+
+test('shipped shell hook command reads JSON and writes a valid response', async t => {
+  const f = await fixture(t);
+  f.cli(['enable']);
+  const { command, commandWindows } = manifests.hooks.UserPromptSubmit[0].hooks[0];
+  const pluginRoot = path.dirname(program);
+  const windows = process.platform === 'win32';
+  const args = windows ? ['-NoProfile', '-NonInteractive', '-Command', commandWindows] : ['-c', command];
+  const result = spawnSync(windows ? 'powershell.exe' : '/bin/sh', args, {
+    cwd: f.root, env: { ...f.env, PLUGIN_ROOT: pluginRoot }, input: f.payload('UserPromptSubmit'),
+    encoding: 'utf8', windowsHide: true,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.deepEqual(JSON.parse(result.stdout), {});
+  assert.equal((await f.get(f.turnUrl())).status, 'running');
+});
+
+test('a nested Git checkout requires its own opt-in', async t => {
+  const f = await fixture(t);
+  const nested = path.join(f.root, 'nested');
+  fs.mkdirSync(nested);
+  f.repo('-C', nested, 'init', '--quiet');
+  f.cli(['enable']);
+  assert.deepEqual(f.hook('UserPromptSubmit', 'one', 'session-1', nested), {});
+  assert.equal((await f.get('/api/turns')).turns.length, 0);
+  f.cli(['enable', nested]);
+  f.hook('UserPromptSubmit', 'one', 'session-1', nested);
+  assert.equal((await f.get(f.turnUrl())).root, fs.realpathSync(nested));
+});
+
+test('web server limits access to the expected origin and only exposes registered resources', async t => {
+  const f = await fixture(t, false);
+  function request(url, headers = {}, method = 'GET') {
+    return new Promise((resolve, reject) => {
+      http.request({ host: '127.0.0.1', port: f.port, path: url, headers, method }, response => {
+        response.resume();
+        resolve(response);
+      }).on('error', reject).end();
+    });
+  }
+  assert.equal((await request('/api/turns', { host: `other.example:${f.port}` })).statusCode, 403);
+  assert.equal((await request('/api/turns', { origin: 'https://other.example' })).statusCode, 403);
+  assert.equal((await request('/api/turns', { 'sec-fetch-site': 'same-site' })).statusCode, 403);
+  assert.equal((await request('/api/turns', {}, 'POST')).statusCode, 405);
+  assert.equal((await request('/records.sqlite')).statusCode, 404);
+  const page = await request('/');
+  assert.equal(page.statusCode, 200);
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.equal((await request('/app.js')).statusCode, 200);
+});
