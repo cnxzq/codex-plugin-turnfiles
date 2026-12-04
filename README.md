@@ -27,7 +27,7 @@ npx --yes codex-plugin-turnfiles serve
 
 两种方式的 `setup` 都把插件注册到 Codex。升级前先关闭旧网页服务，运行 `setup` 后重新打开 Codex。历史会保留。`serve` 启动后，在该窗口按 `Ctrl+C` 可以关闭服务。
 
-如果拿到的是 `.tgz` 安装包，可以在文件所在目录运行 `npm install -g ./codex-plugin-turnfiles-1.2.0.tgz`，然后使用 `turn-files setup` 和 `turn-files serve`。使用 npx 时，在命令里把包名换成 `.tgz` 的文件路径即可。
+如果拿到的是 `.tgz` 安装包，在文件所在目录运行 `npm install -g ./codex-plugin-turnfiles-1.2.0.tgz`，然后使用 `turn-files setup` 和 `turn-files serve`。也可以直接运行 `npx --yes --package file:./codex-plugin-turnfiles-1.2.0.tgz -- turn-files setup`，再把最后的 `setup` 换成 `serve` 启动网页。
 
 1. 安装后重新打开 Codex，在 **设置 → Hooks** 或 CLI 的 `/hooks` 中审核并信任 `turn-files@turn-files-local` 的 hook。升级后也可能需要重新审核。
 2. 打开 [本地网页](http://127.0.0.1:4317/)，在 **工作区监听** 的下拉框选择项目，点击 **添加并启用**。下拉框会列出启动目录、它的直属 Git 项目和已暂停的工作区。也可以选择 **其他目录** 输入绝对路径，或在安装时传入 `setup "项目目录"`。
