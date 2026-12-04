@@ -2,15 +2,17 @@
 
 Turn Files 记录 Codex 每个回合新增、修改和删除的文件。你可以在本地网页预览正在进行的回合、查看历史和逐文件 diff。网页关着时，已启用的工作区仍会记录。Codex 和其他 agent 也可以通过本地 MCP 查询这些记录。
 
+**npm 包** [codex-plugin-turnfiles](https://www.npmjs.com/package/codex-plugin-turnfiles)
+
 ## 环境要求
 
 需要 **Node.js 22.13+、Git 和支持插件与 hook 的 Codex CLI**。Node.js 可以装在用户目录，也可以由版本管理器提供。启动网页的终端和 Codex 执行 hook 的环境都需要能找到 `node` 和 `git`。
 
 如果 Codex 的本地终端已经能运行 `node --version` 和 `git --version`，且版本符合要求，就可以复用这套环境。通过 npm 或 npx 安装时，终端还需要对应的 `npm` 或 `npx` 命令。Codex 的插件安装功能负责注册插件，Node.js 由执行环境提供。Windows 与 WSL 各用自己环境中的 Node.js、Codex 和项目路径。
 
-## 安装、启用和启动网页
+## npm 安装与升级
 
-### 方式一 · npm 全局安装
+### 全局安装
 
 ```sh
 npm install -g codex-plugin-turnfiles
@@ -18,16 +20,30 @@ turn-files setup
 turn-files serve
 ```
 
-### 方式二 · npx 直接运行
+这条安装命令也可用于升级到 npm 上的 `latest` 版本。升级前先关闭旧网页服务，再运行 `turn-files setup` 更新 Codex 里的插件。升级会保留历史。
+
+### npx 按需运行
 
 ```sh
 npx --yes codex-plugin-turnfiles setup
 npx --yes codex-plugin-turnfiles serve
 ```
 
-两种方式的 `setup` 都把插件注册到 Codex。升级前先关闭旧网页服务，运行 `setup` 后重新打开 Codex。历史会保留。`serve` 启动后，在该窗口按 `Ctrl+C` 可以关闭服务。
+两种方式的 `setup` 都把插件注册到 Codex。`serve` 启动后，在该窗口按 `Ctrl+C` 可以关闭服务。
 
-如果拿到的是 `.tgz` 安装包，在文件所在目录运行 `npm install -g ./codex-plugin-turnfiles-1.2.0.tgz`，然后使用 `turn-files setup` 和 `turn-files serve`。也可以直接运行 `npx --yes --package file:./codex-plugin-turnfiles-1.2.0.tgz -- turn-files setup`，再把最后的 `setup` 换成 `serve` 启动网页。
+### 从本地 npm 安装包安装
+
+用 `npm view codex-plugin-turnfiles version` 查看公开版本。如果该版本低于 1.2.0，需要工作区下拉框、`stop` 或数据迁移时，可以在 `.tgz` 安装包所在目录运行下面的命令。
+
+```sh
+npm install -g ./codex-plugin-turnfiles-1.2.0.tgz
+turn-files setup
+turn-files serve
+```
+
+也可以用 `npx --yes --package file:./codex-plugin-turnfiles-1.2.0.tgz -- turn-files setup` 临时运行，再把最后的 `setup` 换成 `serve` 启动网页。
+
+## 启用工作区并查看记录
 
 1. 安装后重新打开 Codex，在 **设置 → Hooks** 或 CLI 的 `/hooks` 中审核并信任 `turn-files@turn-files-local` 的 hook。升级后也可能需要重新审核。
 2. 打开 [本地网页](http://127.0.0.1:4317/)，在 **工作区监听** 的下拉框选择项目，点击 **添加并启用**。下拉框会列出启动目录、它的直属 Git 项目和已暂停的工作区。也可以选择 **其他目录** 输入绝对路径，或在安装时传入 `setup "项目目录"`。
