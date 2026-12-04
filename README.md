@@ -4,6 +4,11 @@ Turn Files 记录 Codex 每个回合新增、修改和删除的文件。你可�
 
 **npm 包** [codex-plugin-turnfiles](https://www.npmjs.com/package/codex-plugin-turnfiles)
 
+## 使用场景
+
+- **一次性使用**。调试一个问题或验收一次改动时，只为这次任务启用项目。Codex 运行中可以看当前改了哪些文件，结束后可以逐个核对 diff。看完可暂停该项目的记录，历史仍可查阅。
+- **长期使用**。给日常开发的项目开启监听。以后在这些项目发起新对话时，Codex 会继续记录。需要复盘时打开网页，也可以让已配置 MCP 的 agent 直接查询变更。
+
 ## 环境要求
 
 需要 **Node.js 22.13+、Git 和支持插件与 hook 的 Codex CLI**。Node.js 可以装在用户目录，也可以由版本管理器提供。启动网页的终端和 Codex 执行 hook 的环境都需要能找到 `node` 和 `git`。
@@ -29,7 +34,7 @@ npx --yes codex-plugin-turnfiles setup
 npx --yes codex-plugin-turnfiles serve
 ```
 
-两种方式的 `setup` 都把插件注册到 Codex。`serve` 启动后，在该窗口按 `Ctrl+C` 可以关闭服务。
+`setup` 会把插件注册到 Codex，传入项目路径还会保存该项目的监听设置。用 npx 执行 `setup` 也会完成持久注册。`serve` 只启动网页服务，在该窗口按 `Ctrl+C` 可关闭网页服务。
 
 ### 从本地 npm 安装包安装
 
@@ -51,9 +56,21 @@ turn-files serve
 
 ### 让 Codex 来安装
 
-可以直接把这段话交给 Codex。用实际项目路径替换括号里的内容。
+选择下面一种方式，把提示词交给 Codex，并把 `项目绝对路径` 换成你的目录。首次安装后，在「设置 → 钩子」审核，再发起要记录的新回合。
 
-> 请在运行 Codex 的本地环境检查 Node.js 22.13+、Git 和 Codex CLI，然后执行 `npx --yes codex-plugin-turnfiles setup "项目绝对路径"`。安装完成后告诉我在哪里审核钩子，以及如何启动本地网页。
+#### 一次性使用
+
+> 请在本机检查 Node.js 22.13+、Git 和 Codex CLI。运行 `npx --yes codex-plugin-turnfiles setup "项目绝对路径"`，为这次任务启用该项目。再运行 `npx --yes codex-plugin-turnfiles serve`，告诉我网页地址和审核钩子的位置。
+
+如果该项目是专为这次任务启用的，查看完可在网页的「工作区监听」中暂停它，再关闭网页服务。若插件也是专为这次任务安装的，可以按[卸载说明](#关闭网页暂停记录和卸载)卸载。历史会保留。
+
+#### 长期使用
+
+> 请在本机检查 Node.js 22.13+、npm、Git 和 Codex CLI。运行 `npm install -g codex-plugin-turnfiles`，再运行 `turn-files setup "项目绝对路径"`。用 `turn-files status` 确认该项目已启用，并告诉我怎样审核钩子、启动和关闭网页。
+
+插件在每套 Codex 环境中注册一次，每个工作区启用一次。审核钩子后，该工作区以后的 Codex 回合会持续记录，包括重启 Codex 之后。需要浏览时运行 `turn-files serve`，看完可用 `turn-files stop` 关闭网页服务。
+
+#### 从本地源码安装
 
 已经取得源码时，也可以让 Codex CLI 直接安装插件。在仓库根目录运行下面的命令。这个方式只需要能在该环境运行 Node.js、Git 和 Codex CLI。
 
