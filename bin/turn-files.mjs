@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dataDirectory, matchWorkspace, openStore } from '../plugin/store.mjs';
+import { dataDirectory, hasStore, matchWorkspace, openStore } from '../plugin/store.mjs';
 import { workspaceFor } from '../plugin/snapshot.mjs';
 import { main } from '../plugin/turn-files.mjs';
 import { installPlugin, registerMcp, uninstallPlugin } from './setup.mjs';
@@ -40,7 +40,7 @@ try {
     const cwd = fs.realpathSync(project ?? '.');
     let workspace;
     let count = 0;
-    if (fs.existsSync(path.join(directory, 'records.sqlite'))) {
+    if (hasStore(directory)) {
       const db = openStore(directory);
       try {
         workspace = matchWorkspace(db, cwd, { includePaused: true });
@@ -75,6 +75,7 @@ try {
   disable [目录]  停止记录，保留历史
   status         列出已启用项目和数据路径
   serve [端口]    启动本地网页，默认端口 4317
+  stop [端口]     关闭网页服务，工作区继续记录
   mcp            启动 stdio MCP 服务
   mcp-register   将 MCP 注册到 Codex
   mcp-config     输出其他 agent 可使用的 MCP 配置`);

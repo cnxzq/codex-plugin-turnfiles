@@ -24,13 +24,23 @@
         <p>启用后，该工作区的新对话自动记录。首次安装需在 Codex 里审核 Turn Files 的 hook。</p>
         <div id="workspace-list"></div>
         <form id="workspace-form">
-          <label for="workspace-directory">工作区绝对路径</label>
-          <input id="workspace-directory" autocomplete="off" spellcheck="false" required placeholder="D:\workspace-codex\project">
+          <label for="workspace-choice">选择工作区</label>
+          <select id="workspace-choice" required>
+            <option value="">请选择目录</option>
+            <option value="other">其他目录…</option>
+          </select>
+          <div id="workspace-manual" hidden>
+            <label for="workspace-directory">工作区绝对路径</label>
+            <input id="workspace-directory" autocomplete="off" spellcheck="false" placeholder="D:\workspace-codex\project">
+          </div>
           <button type="submit">添加并启用</button>
         </form>
         <p id="workspace-message" role="status" hidden></p>
-        <div id="uninstall-panel" hidden><button id="uninstall" type="button">卸载 Codex 插件</button></div>
-        <p id="uninstall-message" role="status" hidden></p>
+        <div id="service-actions" hidden>
+          <button id="stop-service" type="button" hidden>关闭网页服务</button>
+          <button id="uninstall" type="button" hidden>卸载 Codex 插件</button>
+        </div>
+        <p id="service-message" role="status" hidden></p>
       </details>
       <label class="filter">工作区<select id="project"><option value="">所有工作区</option></select></label>
       <div id="turns" class="turns"></div>

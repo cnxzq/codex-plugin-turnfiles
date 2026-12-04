@@ -82,6 +82,27 @@ function changeWorkspace(input, response, db) {
   return json(response, 200, { workspaces: listWorkspaces(db) });
 }
 
+function workspaceSuggestions(directory) {
+  const suggestions = new Set();
+  try {
+    suggestions.add(workspaceFor(directory).root);
+  } catch {
+    // Manual entry remains available if the launch directory cannot be resolved.
+  }
+  try {
+    const entries = fs.readdirSync(directory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (suggestions.size >= 50) break;
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const child = path.join(directory, entry.name);
+      if (fs.existsSync(path.join(child, '.git'))) suggestions.add(child);
+    }
+  } catch {
+    // The launch directory might have moved since the server started.
+  }
+  return { directories: [...suggestions] };
+}
+
 function scanLive({ root, mode, baseline }, directory) {
   return new Promise(resolve => {
     const worker = new Worker(new URL('./live-preview.mjs', import.meta.url), {
@@ -135,7 +156,7 @@ export function createTurnReader(directory) {
   };
 }
 
-export function createWebServer(db, directory, { uninstall } = {}) {
+export function createWebServer(db, directory, { uninstall, service, workspaceDirectory = process.cwd() } = {}) {
   const read = createTurnReader(directory);
   let canUninstall = typeof uninstall === 'function';
 
@@ -162,11 +183,18 @@ export function createWebServer(db, directory, { uninstall } = {}) {
           ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'])) {
         return json(response, 403, { error: '无效请求来源' });
       }
-      if (request.method === 'POST' && ['/api/workspaces', '/api/installation'].includes(url.pathname)) {
-        if (request.headers.origin !== url.origin) return json(response, 403, { error: '无效请求来源' });
+      if (request.method === 'POST' && ['/api/workspaces', '/api/installation', '/api/service'].includes(url.pathname)) {
+        const cliStop = url.pathname === '/api/service' && service && request.headers.authorization === `Bearer ${service.token}`;
+        if (!cliStop && request.headers.origin !== url.origin) return json(response, 403, { error: '无效请求来源' });
         const { input, status, error } = await requestJson(request);
         if (status) return json(response, status, { error });
         if (url.pathname === '/api/workspaces') return changeWorkspace(input, response, db);
+        if (url.pathname === '/api/service') {
+          if (!service) return json(response, 404, { error: '当前实例未提供关闭接口' });
+          if (input?.confirm !== true) return json(response, 400, { error: '确认后才能关闭服务' });
+          response.once('finish', service.stop);
+          return json(response, 200, { stopped: true });
+        }
         if (!canUninstall) return json(response, 409, { error: '当前网页不能卸载插件' });
         if (input?.action !== 'uninstall' || input?.confirm !== true) return json(response, 400, { error: '确认后才能卸载' });
         await uninstall();
@@ -174,7 +202,9 @@ export function createWebServer(db, directory, { uninstall } = {}) {
         return json(response, 200, { uninstalled: true });
       }
       if (request.method !== 'GET') return json(response, 405, { error: '不支持此请求方法' });
-      if (url.pathname === '/api/turns') return json(response, 200, { ...overview(db), canUninstall });
+      if (url.pathname === '/api/service' && service) return json(response, 200, { id: service.id });
+      if (url.pathname === '/api/workspace-options') return json(response, 200, workspaceSuggestions(workspaceDirectory));
+      if (url.pathname === '/api/turns') return json(response, 200, { ...overview(db), canUninstall, canStop: Boolean(service) });
       const match = /^\/api\/turns\/([a-f0-9]{64})(\/file)?$/.exec(url.pathname);
       if (!match) return json(response, 404, { error: '页面不存在' });
       const view = await read(db, match[1]);

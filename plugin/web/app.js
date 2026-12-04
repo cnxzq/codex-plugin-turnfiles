@@ -42,6 +42,10 @@ let refreshTimer;
 let emptyKey;
 let workspaceKey;
 let workspaceMutation = false;
+let serviceStopped = false;
+let knownWorkspaces = [];
+let suggestedWorkspaces;
+let optionsKey;
 
 function element(tag, content, className = '') {
   const node = document.createElement(tag);
@@ -82,7 +86,7 @@ function showEmpty(data, problem = '') {
     manage.type = 'button';
     manage.addEventListener('click', () => {
       get('workspace-panel').open = true;
-      get(project ? 'workspace-list' : 'workspace-directory').scrollIntoView({ block: 'nearest' });
+      get(project ? 'workspace-list' : 'workspace-choice').scrollIntoView({ block: 'nearest' });
     });
     empty.replaceChildren(
       element('h2', visible.length ? '监听已停止' : '启用工作区记录'),
@@ -115,6 +119,8 @@ async function changeWorkspace(action, root) {
     if (!response.ok) throw new Error(result.error);
     if (action === 'add') {
       get('workspace-directory').value = '';
+      get('workspace-choice').value = '';
+      showManualWorkspace();
       project = '';
       latest = true;
     }
@@ -129,11 +135,50 @@ async function changeWorkspace(action, root) {
   }
 }
 
+function showManualWorkspace() {
+  const manual = get('workspace-choice').value === 'other';
+  get('workspace-manual').hidden = !manual;
+  get('workspace-directory').required = manual;
+}
+
+function showWorkspaceOptions() {
+  const enabled = new Set(knownWorkspaces.filter(item => item.enabled).map(item => item.root));
+  const paused = knownWorkspaces.filter(item => !item.enabled).map(item => item.root);
+  const roots = [...new Set([...paused, ...(suggestedWorkspaces ?? [])])].filter(root => !enabled.has(root));
+  const key = JSON.stringify(roots);
+  if (key === optionsKey) return;
+  optionsKey = key;
+  const choice = get('workspace-choice');
+  const previous = choice.value;
+  choice.replaceChildren(new Option('请选择目录', ''));
+  for (const root of roots) {
+    const option = new Option(`${directoryName(root)} · ${root}`, root);
+    option.title = root;
+    choice.add(option);
+  }
+  choice.add(new Option('其他目录…', 'other'));
+  choice.value = previous === 'other' || roots.includes(previous) ? previous : '';
+  showManualWorkspace();
+}
+
+async function loadWorkspaceOptions() {
+  if (!get('workspace-panel').open || suggestedWorkspaces || serviceStopped) return;
+  try {
+    const response = await fetch('/api/workspace-options', { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return;
+    const data = await response.json();
+    suggestedWorkspaces = data.directories;
+    showWorkspaceOptions();
+  } catch {
+    // A custom directory can still be entered while suggestions are unavailable.
+  }
+}
+
 async function uninstallPlugin() {
   if (!window.confirm('卸载 Codex 中的 Turn Files？已保存的历史仍可在此网页查看。')) return;
   const button = get('uninstall');
   button.disabled = true;
-  showNote('uninstall-message', '正在卸载…');
+  showNote('service-message', '正在卸载…');
   try {
     const response = await fetch('/api/installation', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -141,10 +186,38 @@ async function uninstallPlugin() {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    get('uninstall-panel').hidden = true;
-    showNote('uninstall-message', '已卸载。重新打开 Codex 后停止记录。历史仍可浏览。');
+    button.hidden = true;
+    get('service-actions').hidden = get('stop-service').hidden;
+    showNote('service-message', '已卸载。重新打开 Codex 后停止记录。历史仍可浏览。');
   } catch (error) {
-    showNote('uninstall-message', error.message);
+    showNote('service-message', error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function stopWebService() {
+  if (!window.confirm('关闭网页服务？已启用的工作区会继续记录。')) return;
+  const button = get('stop-service');
+  button.disabled = true;
+  showNote('service-message', '正在关闭…');
+  try {
+    const response = await fetch('/api/service', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true }), signal: AbortSignal.timeout(8000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    serviceStopped = true;
+    epoch += 1;
+    controller?.abort();
+    clearTimeout(refreshTimer);
+    get('connection').textContent = '网页服务已关闭';
+    get('service-actions').hidden = true;
+    showNote('problem', '网页服务已关闭。重新启动服务后点击「刷新」。');
+    showNote('service-message', '已关闭网页服务，已启用的工作区会继续记录。');
+  } catch (error) {
+    showNote('service-message', error.message);
   } finally {
     button.disabled = false;
   }
@@ -155,6 +228,8 @@ function showWorkspaceSettings(workspaces) {
   if (key === workspaceKey) return;
   if (workspaceKey === undefined && !workspaces.length) get('workspace-panel').open = true;
   workspaceKey = key;
+  knownWorkspaces = workspaces;
+  showWorkspaceOptions();
   const enabled = workspaces.filter(item => item.enabled).length;
   const paused = workspaces.length - enabled;
   get('workspace-count').textContent = `${enabled} 监听中 · ${paused} 已停止`;
@@ -318,6 +393,7 @@ function showDetail(turn) {
 }
 
 async function refresh() {
+  if (serviceStopped) return;
   clearTimeout(refreshTimer);
   controller?.abort();
   controller = new AbortController();
@@ -328,7 +404,9 @@ async function refresh() {
     if (request !== epoch) return;
     get('connection').textContent = '本地已连接';
     showWorkspaceSettings(data.workspaces);
-    get('uninstall-panel').hidden = !data.canUninstall;
+    get('service-actions').hidden = !data.canUninstall && !data.canStop;
+    get('uninstall').hidden = !data.canUninstall;
+    get('stop-service').hidden = !data.canStop;
     const turns = project ? data.turns.filter(item => item.root === project) : data.turns;
     if (!turns.some(turn => turn.id === turnId) || latest) selectTurn(turns[0]?.id ?? '');
     showHistory(data, turns);
@@ -360,7 +438,7 @@ async function refresh() {
     showNote('problem', error.message);
     if (!turnId) showEmpty({}, error.message);
   } finally {
-    if (request === epoch && !document.hidden) refreshTimer = setTimeout(refresh, 5000);
+    if (request === epoch && !document.hidden && !serviceStopped) refreshTimer = setTimeout(refresh, 5000);
   }
 }
 
@@ -371,15 +449,23 @@ get('project').addEventListener('change', event => {
   selectTurn('');
   refresh();
 });
-get('refresh').addEventListener('click', refresh);
+get('refresh').addEventListener('click', () => {
+  if (serviceStopped) showNote('service-message', '');
+  serviceStopped = false;
+  void refresh();
+});
 get('uninstall').addEventListener('click', uninstallPlugin);
+get('stop-service').addEventListener('click', stopWebService);
+get('workspace-panel').addEventListener('toggle', () => { void loadWorkspaceOptions(); });
+get('workspace-choice').addEventListener('change', showManualWorkspace);
 get('workspace-form').addEventListener('submit', event => {
   event.preventDefault();
-  const root = get('workspace-directory').value.trim();
+  const choice = get('workspace-choice').value;
+  const root = choice === 'other' ? get('workspace-directory').value.trim() : choice;
   if (root) void changeWorkspace('add', root);
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(refreshTimer);
-  else refresh();
+  else if (!serviceStopped) refresh();
 });
 refresh();

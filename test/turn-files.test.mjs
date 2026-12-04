@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -44,7 +46,7 @@ async function fixture(t, isGit = true, options = {}) {
   const hook = (...args) => JSON.parse(cli(['hook'], payload(...args)));
   if (isGit) repo('init', '--quiet');
   const db = openStore(directory);
-  const server = createWebServer(db, directory, options);
+  const server = createWebServer(db, directory, { workspaceDirectory: root, ...options });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(() => {
     server.closeAllConnections();
@@ -212,6 +214,19 @@ test('web controls can add, pause and resume a workspace without discarding hist
   assert.match((await f.diff('first.txt', 'one', 'session-old')).patch, /\+saved/);
 });
 
+test('workspace dropdown suggests the launch directory and direct child Git projects', async t => {
+  const f = await fixture(t, false);
+  const suggested = path.join(f.root, 'another project');
+  fs.mkdirSync(suggested);
+  fs.mkdirSync(path.join(f.root, 'ordinary directory'));
+  f.repo('-C', suggested, 'init', '-q');
+  const options = await f.get('/api/workspace-options');
+  assert.deepEqual(options.directories, [f.root, suggested]);
+  const added = await f.post('/api/workspaces', { action: 'add', root: suggested });
+  assert.equal(added.status, 200);
+  assert.equal((await added.json()).workspaces[0].root, suggested);
+});
+
 test('web uninstall rejects cross-origin and unconfirmed requests', async t => {
   let calls = 0;
   const f = await fixture(t, false, { uninstall: () => { calls += 1; } });
@@ -223,6 +238,65 @@ test('web uninstall rejects cross-origin and unconfirmed requests', async t => {
   assert.equal((await f.post('/api/installation', confirmed)).status, 200);
   assert.equal((await f.get('/api/turns')).canUninstall, false);
   assert.equal((await f.post('/api/installation', confirmed)).status, 409);
+  assert.equal(calls, 1);
+});
+
+test('stop closes only the selected Turn Files service and keeps recording enabled', async t => {
+  const f = await fixture(t, false);
+  f.cli(['enable']);
+  const listener = http.createServer();
+  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  const serve = spawn(process.execPath, [npmProgram, 'serve', String(port)], {
+    cwd: f.root, env: f.env, windowsHide: true, stdio: 'ignore',
+  });
+  const exited = once(serve, 'exit');
+  try {
+    const endpoint = `http://127.0.0.1:${port}/api/service`;
+    let response;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      response = await fetch(endpoint, { signal: AbortSignal.timeout(1000) }).catch(() => null);
+      if (response?.ok || serve.exitCode !== null) break;
+      await delay(50);
+    }
+    assert.equal(response?.status, 200);
+    const metadata = await response.json();
+    assert.deepEqual(Object.keys(metadata), ['id']);
+
+    const mismatched = spawnSync(process.execPath, [npmProgram, 'stop', String(port)], {
+      cwd: f.root, env: { ...f.env, CODEX_TURN_FILES_DATA: path.join(f.directory, 'other') },
+      encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(mismatched.status, 1);
+    assert.match(mismatched.stderr, /另一份数据目录/);
+    assert.equal((await fetch(endpoint)).status, 200);
+
+    assert.match(f.cli(['stop', String(port)]), /已关闭网页服务/);
+    assert.deepEqual(await exited, [0, null]);
+    assert.match(f.cli(['stop', String(port)]), /没有运行网页服务/);
+    assert.ok(!fs.readdirSync(f.directory).some(file => file.endsWith('.token')));
+
+    f.hook('UserPromptSubmit');
+    f.write('after-stop.txt', 'still recording\n');
+    f.hook('Stop');
+    assert.equal((await f.get('/api/turns')).turns[0].counts.added, 1);
+  } finally {
+    if (serve.exitCode === null && serve.signalCode === null) serve.kill();
+    await exited;
+  }
+});
+
+test('web shutdown requires known origin and confirmation', async t => {
+  let calls = 0;
+  const service = { id: 'test-id', token: 'private-test-token', stop: () => { calls += 1; } };
+  const f = await fixture(t, false, { service });
+  assert.equal((await f.get('/api/turns')).canStop, true);
+  assert.equal((await f.post('/api/service', { confirm: true }, null)).status, 403);
+  assert.equal((await f.post('/api/service', { confirm: true }, 'https://other.example')).status, 403);
+  assert.equal((await f.post('/api/service', { confirm: false })).status, 400);
+  assert.equal(calls, 0);
+  assert.equal((await f.post('/api/service', { confirm: true })).status, 200);
   assert.equal(calls, 1);
 });
 
@@ -256,6 +330,53 @@ test('existing workspaces remain enabled after database migration', t => {
   } finally {
     upgraded.close();
   }
+});
+
+test('the Codex plugin data directory imports legacy history once and preserves the original SQLite file', async t => {
+  const f = await fixture(t, false);
+  const home = path.join(f.root, 'test codex home');
+  const previous = path.join(home, 'turn-files');
+  const current = path.join(home, 'plugins', 'data', 'turn-files-turn-files-local');
+  fs.mkdirSync(previous, { recursive: true });
+  const oldFile = path.join(previous, 'records.sqlite');
+  const database = new DatabaseSync(oldFile);
+  database.exec(`
+    CREATE TABLE workspaces (root TEXT PRIMARY KEY, mode TEXT NOT NULL);
+    CREATE TABLE turns (id TEXT PRIMARY KEY, root TEXT, mode TEXT, session TEXT, turn TEXT, status TEXT, started INTEGER,
+      finished INTEGER, message TEXT, summary TEXT, baseline BLOB, result BLOB);
+  `);
+  database.prepare('INSERT INTO workspaces VALUES (?, ?)').run(f.root, 'directory');
+  database.prepare(`INSERT INTO turns (id, root, mode, session, turn, status, started)
+    VALUES ('existing', ?, 'directory', 'old-session', 'old-turn', 'completed', 1)`).run(f.root);
+  database.close();
+  const before = fs.readFileSync(oldFile);
+
+  const env = { ...f.env, CODEX_HOME: home };
+  delete env.PLUGIN_DATA;
+  delete env.CODEX_TURN_FILES_DATA;
+  const run = (args, input, environment = env) => spawnSync(process.execPath, [program, ...args], {
+    cwd: f.root, env: environment, input, encoding: 'utf8', windowsHide: true,
+  });
+  const status = run(['status']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.ok(status.stdout.includes(current));
+  assert.ok(status.stdout.includes(f.root));
+  assert.equal(run(['disable', f.root]).status, 0);
+  const again = run(['status'], undefined, { ...env, CODEX_TURN_FILES_DATA: previous });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /已停止/);
+  assert.equal(run(['enable', f.root]).status, 0);
+
+  const hook = run(['hook'], f.payload('UserPromptSubmit'), { ...env, PLUGIN_DATA: current });
+  assert.equal(hook.status, 0, hook.stderr);
+  const upgraded = new DatabaseSync(path.join(current, 'records.sqlite'), { readOnly: true });
+  try {
+    assert.equal(upgraded.prepare("SELECT status FROM turns WHERE id = 'existing'").get().status, 'completed');
+    assert.equal(upgraded.prepare("SELECT status FROM turns WHERE session = 'session-1'").get().status, 'running');
+  } finally {
+    upgraded.close();
+  }
+  assert.deepEqual(fs.readFileSync(oldFile), before);
 });
 
 test('MCP stdio lists workspaces and retrieves a paginated file list and unified diff', async t => {

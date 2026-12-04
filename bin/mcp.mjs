@@ -1,9 +1,8 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { dataDirectory, fileSummary, listWorkspaces, openStore, overview, publicTurn } from '../plugin/store.mjs';
+import { dataDirectory, fileSummary, hasStore, listWorkspaces, openStore, overview, publicTurn } from '../plugin/store.mjs';
 import { createTurnReader, displayFile } from '../plugin/web.mjs';
 
 const readOnly = { readOnlyHint: true, openWorldHint: false };
@@ -21,7 +20,7 @@ export async function startMcp() {
   const server = new McpServer({ name: 'turn-files', version });
 
   async function withStore(empty, action) {
-    if (!fs.existsSync(path.join(directory, 'records.sqlite'))) return empty();
+    if (!hasStore(directory)) return empty();
     const db = openStore(directory);
     try {
       return await action(db);

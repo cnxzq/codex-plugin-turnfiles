@@ -1,10 +1,16 @@
 # Turn Files · Codex 文件变更
 
-Turn Files 是一个通过本地插件目录安装的 Codex 扩展。每轮开始时保存工作区基线，结束时记录新增、修改、删除的文件和文本差异。网页可以随时打开，既能预览进行中的回合，也能跨会话查看已保存的历史。记录由 Codex hook 写入，网页关着时也会继续保存。
+Turn Files 记录 Codex 每个回合新增、修改和删除的文件。你可以在本地网页预览正在进行的回合、查看历史和逐文件 diff。网页关着时，已启用的工作区仍会记录。Codex 和其他 agent 也可以通过本地 MCP 查询这些记录。
 
-## 安装
+## 环境要求
 
-需要 Node.js **22.13 或更新版本**、Git，以及支持本地插件和生命周期 hook 的 Codex CLI。Windows Terminal 和 Linux/WSL 终端使用相同命令。将示例路径换成实际项目目录。
+需要 **Node.js 22.13+、Git 和支持插件与 hook 的 Codex CLI**。Node.js 可以装在用户目录，也可以由版本管理器提供。启动网页的终端和 Codex 执行 hook 的环境都需要能找到 `node` 和 `git`。
+
+如果 Codex 的本地终端已经能运行 `node --version` 和 `git --version`，且版本符合要求，就可以复用这套环境。通过 npm 或 npx 安装时，终端还需要对应的 `npm` 或 `npx` 命令。Codex 的插件安装功能负责注册插件，Node.js 由执行环境提供。Windows 与 WSL 各用自己环境中的 Node.js、Codex 和项目路径。
+
+## 安装、启用和启动网页
+
+### 方式一 · npm 全局安装
 
 ```sh
 npm install -g codex-plugin-turnfiles
@@ -12,61 +18,80 @@ turn-files setup
 turn-files serve
 ```
 
-如果手上是本地安装包，可以运行 `npm install -g ./codex-plugin-turnfiles-1.1.0.tgz`。
-
-如果已经克隆仓库，在仓库根目录运行 `npm ci`，然后运行 `node bin/turn-files.mjs setup` 和 `node bin/turn-files.mjs serve`。本说明里的其他 `turn-files` 命令也可换成 `node bin/turn-files.mjs`。如果 PowerShell 的脚本执行策略拦截 npm 创建的命令，可以运行 `turn-files.cmd`。
-
-`setup` 安装或升级插件。此前按旧版说明手动添加了仅包含 Turn Files 的本地来源时，`setup` 会迁移该来源，保留工作区设置与历史。也可以传入 `turn-files setup "项目目录"`，在安装时直接启用项目。
-
-### 在 Codex 中审核 hook
-
-重新打开 Codex。在桌面端的 **设置 → Hooks** 或 CLI 的 `/hooks` 中，审核并信任来源为 `turn-files@turn-files-local` 的 `UserPromptSubmit`、`PostModelRequest`、`Stop` 和 `Interrupt`。升级后，Codex 可能会再次要求审核。
-
-### 打开网页并验证
-
-打开 **[http://127.0.0.1:4317](http://127.0.0.1:4317)**，展开左侧的 **工作区监听**，输入项目在 Codex 执行环境里的绝对路径，选择 **添加并启用**。从同一目录发起新对话即可录制。例如让 Codex 创建 `turn-files-check.txt`，然后在网页里选择该文件查看 diff。
-
-在 WSL 中运行 Codex 时，请在同一发行版内安装插件、启用目录并运行网页服务。使用 Windows 浏览器打开同一个 `localhost` 地址，需要 WSL 的 localhost 转发正常。Windows Codex 和 WSL Codex 分别维护各自的本地数据。两边同时启动服务时，可以给其中一个指定端口，例如 `turn-files serve 4318`。[微软 WSL 网络说明](https://learn.microsoft.com/windows/wsl/networking)
-
-## 浏览和管理
-
-- 网页左侧按时间列出回合，可切换工作区。点击回合后，选择变更文件查看带行号的统一差异。选中某个历史回合后，页面刷新会保留该选择。顶部可以切换跟随系统、浅色或深色外观。
-- **工作区监听** 列出监听中和已停止的目录，可直接停止或恢复。启用后，同一工作区的新对话自动记录。Git 项目登记当前工作树根目录，独立 Git worktree 需要分别添加。也可用终端命令 `turn-files enable`、`turn-files disable` 和 `turn-files status` 管理。
-- 进行中的回合显示相对本轮开始的预览。页面可见时约每 5 秒刷新，也可以手动点击「刷新」。最终失败的模型请求从清单过滤，重试成功后仍记录该回合。用户主动中断时会尝试保留当时的差异，扫描失败时标记为记录不完整。
-- 在 **工作区监听 → 卸载 Codex 插件** 中确认卸载，或运行 `turn-files uninstall`。重启 Codex 后停止记录，已保存历史仍可查看。若还注册了 MCP，可用 `codex mcp remove turn-files` 移除，最后可运行 `npm uninstall -g codex-plugin-turnfiles` 移除 npm 命令。
-
-## MCP
-
-运行 `turn-files mcp-register` 将 MCP 添加到 Codex，然后重启 Codex。其他 agent 可以用 `turn-files mcp-config` 输出的 JSON 注册同一个 stdio 服务。MCP 直接查询本地记录，服务端进程由调用方启动，网页无需开启。
-
-| 工具 | 用途 |
-| --- | --- |
-| `list_workspaces` | 读取工作区及监听状态 |
-| `list_turns` | 按工作区或会话筛选近期回合并获取记录 ID |
-| `get_turn` | 按页读取新增、修改和删除的文件 |
-| `get_file_diff` | 按记录 ID 和确切文件路径读取统一差异 |
-
-## 记录范围
-
-- 回合用 Codex 的 `session_id` 和 `turn_id` 配对。`UserPromptSubmit` 获取起点，`Stop` 获取终点。同一回合重复触发 `Stop` 时会更新已有记录。文件写入可以来自 Codex 的编辑工具、shell、格式化工具或其他本地进程。多人或多个任务同时改同一目录时，记录反映快照之间的净变化，无法区分写入者；需要隔离时建议每个任务使用独立 worktree。改了又恢复的文件没有净变化。重命名显示为删除旧路径并新增新路径。
-- Git 工作树扫描已跟踪与未忽略的未跟踪文件，对比磁盘上的实际内容。回合开始前的修改进入基线，暂存区变动本身不会计入。同一回合修改忽略规则可能改变未跟踪文件的扫描范围。Git 子模块内容需单独登记。普通目录递归扫描，跳过 `dist`、`build`、`target`、`.cache`、`.next` 和 `coverage` 等生成目录。两种模式均排除 `.git`、`node_modules`、常见 Python 虚拟环境目录，以及 `.env`、以 `.env.` 开头的文件、`.envrc`、`.npmrc`、`.netrc` 和部分密钥文件名。符号链接只比较链接目标字符串。
-- UTF-8 文本差异每文件最多保留 128 KiB，每次快照合计最多保留 16 MiB 文本。二进制、非 UTF-8 和超限文件仍可进入清单，网页会说明可用信息。单文件超过 16 MiB 或快照已读取超过 256 MiB 哈希预算后，按大小和时间等元数据判断。扫描超过 25,000 条路径或超时会标记记录不完整。跳过无法读取的路径时，网页会提示清单可能不完整。
-- 默认数据在 `$CODEX_HOME/turn-files`，未设置 `CODEX_HOME` 时在用户目录的 `.codex/turn-files` 下。SQLite 保存最新 100 条回合历史，并对历史压缩数据设 128 MiB 预算。数据包含文件路径和可能敏感的源代码片段，保存在当前机器。插件不保存对话正文，网页只监听 `127.0.0.1`。如需改存储目录，可在启动 Codex 和工具前给两者设置相同的 `CODEX_TURN_FILES_DATA`。
-
-## 验证与排查
+### 方式二 · npx 直接运行
 
 ```sh
-npm test
-npm pack
+npx --yes codex-plugin-turnfiles setup
+npx --yes codex-plugin-turnfiles serve
 ```
 
-测试使用临时仓库和本地服务，覆盖 Git 工作树、普通目录、进行中预览、回合归档、已暂存和已提交的磁盘改动、重复 `Stop`、中断、缺失基线、Unicode 路径、二进制文件及本机 HTTP 边界。
+两种方式的 `setup` 都把插件注册到 Codex。升级前先关闭旧网页服务，运行 `setup` 后重新打开 Codex。历史会保留。`serve` 启动后，在该窗口按 `Ctrl+C` 可以关闭服务。
 
-- **网页通了但没有记录**：在项目目录运行 `turn-files doctor`，它会报告项目是否启用、是否已有记录，以及默认网页地址能否访问。核对实际项目或 worktree 后，在 Codex 的「设置 → Hooks」或 `/hooks` 中确认信任状态，再开始新回合。
-- **hook 启动失败**：确认 Codex 的启动环境能在 `PATH` 中找到 `node` 和 `git`。从桌面打开 Codex 时，更新 `PATH` 后要重启应用。WSL 的依赖必须装在 WSL 里。
-- **端口被占用**：运行 `turn-files serve 4318`，然后打开 `http://127.0.0.1:4318`。
-- **有新文件却没有显示**：检查 Git 忽略规则、默认排除项和工作区范围。任务异常退出且没收到结束事件时，下一轮开始会把该会话的未完成记录标记为不完整。
+如果拿到的是 `.tgz` 安装包，可以在文件所在目录运行 `npm install -g ./codex-plugin-turnfiles-1.2.0.tgz`，然后使用 `turn-files setup` 和 `turn-files serve`。使用 npx 时，在命令里把包名换成 `.tgz` 的文件路径即可。
 
-## Codex 的扩展机制
+1. 安装后重新打开 Codex，在 **设置 → Hooks** 或 CLI 的 `/hooks` 中审核并信任 `turn-files@turn-files-local` 的 hook。升级后也可能需要重新审核。
+2. 打开 [本地网页](http://127.0.0.1:4317/)，在 **工作区监听** 的下拉框选择项目，点击 **添加并启用**。下拉框会列出启动目录、它的直属 Git 项目和已暂停的工作区。也可以选择 **其他目录** 输入绝对路径，或在安装时传入 `setup "项目目录"`。
+3. 在已启用的目录发起一轮新的 Codex 对话。该工作区后续的新对话也会自动记录。独立 Git worktree 要分别启用。
 
-Codex 支持手动安装携带生命周期 hook 的插件。此包采用 Codex 的兼容清单 `.codex-plugin/plugin.json`，这套格式已在 Windows Codex CLI 0.173.0 验证过 hook 发现和执行。`UserPromptSubmit` 和 `Stop` 提供同一回合标识。写文件工具相关事件只覆盖对应工具调用，前后快照还能捕获脚本及其他本地进程的改动。网页作为单独的本地服务运行。携带生命周期 hook 的插件采用手动安装，公开插件目录有相应限制。[官方插件打包文档](https://developers.openai.com/plugins/build/plugins) · [Codex Hooks 文档](https://learn.chatgpt.com/docs/hooks)
+### 让 Codex 来安装
+
+可以直接把这段话交给 Codex。用实际项目路径替换括号里的内容。
+
+> 请在运行 Codex 的本地环境检查 Node.js 22.13+、Git 和 Codex CLI，然后执行 `npx --yes codex-plugin-turnfiles setup "项目绝对路径"`。安装完成后告诉我在哪里审核 hook，以及如何启动本地网页。
+
+已经取得源码时，也可以让 Codex CLI 直接安装插件。在仓库根目录运行下面的命令。这个方式只需要能在该环境运行 Node.js、Git 和 Codex CLI。
+
+```sh
+codex plugin marketplace add .
+codex plugin add turn-files@turn-files-local
+node plugin/turn-files.mjs serve
+```
+
+源码方式可用 `node plugin/turn-files.mjs stop` 关闭，用 `codex plugin remove turn-files@turn-files-local` 卸载。要从源码使用 MCP，先运行 `npm ci`，再用 `node bin/turn-files.mjs` 执行 MCP 命令。 [Codex 插件文档](https://learn.chatgpt.com/docs/plugins)
+
+## 关闭网页、暂停记录和卸载
+
+| 想做什么 | 全局安装后 | 使用 npx | 结果 |
+| --- | --- | --- | --- |
+| 启动网页 | `turn-files serve` | `npx --yes codex-plugin-turnfiles serve` | 打开本地网页 |
+| 关闭网页服务 | `turn-files stop` | `npx --yes codex-plugin-turnfiles stop` | 释放网页端口，已启用的工作区继续记录 |
+| 暂停一个工作区 | `turn-files disable "项目目录"` | `npx --yes codex-plugin-turnfiles disable "项目目录"` | 暂停该项目的新记录，历史保留 |
+| 卸载 Codex 插件 | `turn-files uninstall` | `npx --yes codex-plugin-turnfiles uninstall` | 重新打开 Codex 后停止记录，历史保留 |
+
+- 网页里的 **工作区监听** 也可以暂停或恢复工作区、关闭网页服务。用 npm 命令或 npx 启动网页时，还可以从网页卸载 Codex 插件。
+- `stop` 从 1.2.0 起提供。如果以 `serve 4318` 启动，就用 `stop 4318` 关闭。
+- 如果全局安装了 npm 命令，完成插件卸载后可用 `npm uninstall -g codex-plugin-turnfiles` 移除命令。用 npx 运行时可以跳过这一步。
+- 如果注册过 MCP，运行 `codex mcp remove turn-files` 可撤下配置。重启 Codex 后生效。
+
+## MCP · 可选
+
+MCP 直接读取本地记录，网页可以保持关闭。全局安装时运行 `turn-files mcp-register`。其他 agent 可以读取 `turn-files mcp-config` 输出的 stdio 配置。
+
+只使用 npx 时，把 npx 注册为 MCP 的启动命令。这样 npm 缓存清理后仍可重新下载。在对应平台运行其中一条即可。
+
+```powershell
+codex mcp add turn-files -- cmd.exe /d /c npx --yes --prefer-offline codex-plugin-turnfiles mcp
+```
+
+```sh
+codex mcp add turn-files -- npx --yes --prefer-offline codex-plugin-turnfiles mcp
+```
+
+第一条用于 Windows，第二条用于 Linux、macOS 和 WSL。注册后重新打开 Codex。MCP 可查询工作区、回合列表、变更文件及 diff。
+
+## 数据保存位置
+
+Turn Files 使用 Codex 的 `PLUGIN_DATA` 保存 `records.sqlite`。这个插件的默认路径是 `$CODEX_HOME/plugins/data/turn-files-turn-files-local/records.sqlite`。`CODEX_HOME` 默认是 Windows 的 `%USERPROFILE%\.codex`，或 macOS、Linux 和 WSL 的 `~/.codex`。关闭网页和卸载插件都会保留历史。 [Codex Hooks 文档](https://learn.chatgpt.com/docs/hooks#plugin-bundled-hooks)
+
+从旧版升级时，新版会导入 `$CODEX_HOME/turn-files/records.sqlite` 的历史和工作区设置。旧文件留在原处作为备份。
+
+运行 `turn-files status` 查看实际路径。使用 `CODEX_TURN_FILES_DATA` 改目录时，给 Codex、网页和 MCP 使用同一个值。
+
+## 排查
+
+- 网页默认只监听 `127.0.0.1:4317`。如果端口被占用，可改用 `serve 4318`，然后打开 [4318 端口](http://127.0.0.1:4318/)。如果旧版网页仍在运行，先在旧终端按 `Ctrl+C`。
+- 网页没有记录时，检查工作区是否已启用、hook 是否已审核，然后发起一轮新对话。`turn-files doctor` 可以检查当前目录与服务状态，也可用 `npx --yes codex-plugin-turnfiles doctor`。
+- 已跟踪和未被忽略的文件参与比较。忽略项、常见密钥文件和生成目录会跳过。二进制或超出大小限制的文件会列出状态。失败的模型请求会过滤，重试成功的回合仍会记录。
+- 在 WSL 内运行服务时，Windows 浏览器可以使用 localhost 转发打开网页。 [微软 WSL 网络说明](https://learn.microsoft.com/windows/wsl/networking)
+
+开发时运行 `npm ci`、`npm test` 和 `npm pack`。

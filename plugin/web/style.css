@@ -87,12 +87,14 @@ h1 { font-size: 18px; margin: 0 8px 18px; }
 .workspace-panel p, .workspace-panel label { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .workspace-panel p, #workspace-form { margin-top: 9px; }
 #workspace-form { display: grid; gap: 5px; }
-.workspace-panel input, .workspace-panel button, .manage-button { border: 1px solid var(--line); background: var(--paper); border-radius: 5px; padding: 5px 8px; min-width: 0; }
+#workspace-choice, #workspace-directory { width: 100%; }
+#workspace-manual { display: grid; gap: 5px; }
+.workspace-panel input, .workspace-panel select, .workspace-panel button, .manage-button { border: 1px solid var(--line); background: var(--paper); border-radius: 5px; padding: 5px 8px; min-width: 0; }
 .workspace-panel button:hover, .manage-button:hover { background: var(--canvas); }
 .workspace-row { border-bottom: 1px solid var(--line); padding: 7px 0; font-size: 12px; }
 .workspace-location { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; margin: 3px 0 5px; }
 .workspace-controls { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-#uninstall-panel { border-top: 1px solid var(--line); margin-top: 9px; padding-top: 8px; }
+#service-actions { display: flex; flex-wrap: wrap; gap: 5px; border-top: 1px solid var(--line); margin-top: 9px; padding-top: 8px; }
 #uninstall { color: var(--red); }
 .manage-button { margin-top: 12px; }
 .filter { display: grid; gap: 6px; margin: 0 8px 14px; color: var(--muted); font-size: 12px; }

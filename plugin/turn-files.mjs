@@ -2,10 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compare, snapshot, workspaceFor } from './snapshot.mjs';
-import { dataDirectory, disableWorkspace, enableWorkspace, fileSummary, finishTurn, listWorkspaces, matchWorkspace, openStore, readTurn, recordModelOutcome, startTurn, turnKey, unpack } from './store.mjs';
-import { createWebServer } from './web.mjs';
-
-const DEFAULT_PORT = 4317;
+import { dataDirectory, disableWorkspace, enableWorkspace, fileSummary, finishTurn, hasStore, listWorkspaces, matchWorkspace, openStore, readTurn, recordModelOutcome, startTurn, turnKey, unpack } from './store.mjs';
+import { launchWebService, stopWebService, webPort } from './web-service.mjs';
 
 function runHook(directory) {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -15,7 +13,7 @@ function runHook(directory) {
   if (![session, turn, cwd].every(value => typeof value === 'string' && value.length > 0)) {
     return { systemMessage: 'Turn Files：当前 Codex 未提供完整的回合信息。' };
   }
-  if (!fs.existsSync(path.join(directory, 'records.sqlite'))) return {};
+  if (!hasStore(directory)) return {};
   const db = openStore(directory);
   try {
     const started = Date.now();
@@ -64,7 +62,8 @@ const help = `用法  node plugin/turn-files.mjs <命令>
   enable [目录]   启用记录，默认为当前目录
   disable [目录]  停止记录并保留历史
   status         显示数据位置和启用的工作区
-  serve [端口]    启动本地只读网页，默认端口 4317
+  serve [端口]    启动本地网页，默认端口 4317
+  stop [端口]     关闭本地网页服务，保留记录
 `;
 
 export async function main([command, argument, ...extra] = process.argv.slice(2), options = {}) {
@@ -84,25 +83,21 @@ export async function main([command, argument, ...extra] = process.argv.slice(2)
     return;
   }
   try {
-    if (extra.length || !['enable', 'disable', 'status', 'serve'].includes(command) || (command === 'status' && argument)) {
+    if (extra.length || !['enable', 'disable', 'status', 'serve', 'stop'].includes(command) || (command === 'status' && argument)) {
       throw new Error(help.trim());
     }
-    const db = openStore(directory);
-    if (command === 'serve') {
-      const port = argument === undefined ? DEFAULT_PORT : Number(argument);
-      if (!/^\d+$/.test(String(port)) || port < 1 || port > 65535) {
-        db.close();
-        throw new Error('端口必须在 1 到 65535 之间');
-      }
-      const server = createWebServer(db, directory, options);
-      server.once('error', error => {
-        db.close();
-        process.exitCode = 1;
-        console.error(`Turn Files：${error.message}`);
-      });
-      server.listen(port, '127.0.0.1', () => console.log(`Turn Files  http://127.0.0.1:${port}`));
+    if (command === 'stop') {
+      const port = webPort(argument);
+      const stopped = await stopWebService(directory, port);
+      console.log(stopped ? `已关闭网页服务（端口 ${port}）` : `端口 ${port} 没有运行网页服务。`);
       return;
     }
+    if (command === 'serve') {
+      const port = webPort(argument);
+      launchWebService(openStore(directory), directory, port, options);
+      return;
+    }
+    const db = openStore(directory);
     try {
       if (command === 'status') {
         console.log(`数据目录  ${directory}`);

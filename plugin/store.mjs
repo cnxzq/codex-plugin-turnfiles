@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { contains, workspaceFor } from './snapshot.mjs';
@@ -15,7 +16,57 @@ export function codexHome() {
 }
 
 export function dataDirectory() {
-  return path.resolve(process.env.CODEX_TURN_FILES_DATA || path.join(codexHome(), 'turn-files'));
+  return customDataDirectory() ?? path.resolve(process.env.PLUGIN_DATA || path.join(codexHome(), 'plugins', 'data', 'turn-files-turn-files-local'));
+}
+
+function legacyDataDirectory() {
+  return path.join(codexHome(), 'turn-files');
+}
+
+function customDataDirectory() {
+  const configured = process.env.CODEX_TURN_FILES_DATA;
+  if (!configured) return undefined;
+  // Older MCP registrations pinned the former default as an environment variable.
+  const resolved = path.resolve(configured);
+  return path.relative(legacyDataDirectory(), resolved) === '' ? undefined : resolved;
+}
+
+function legacyDatabase(directory) {
+  const previous = legacyDataDirectory();
+  if (customDataDirectory() || path.relative(dataDirectory(), directory) !== '' || path.relative(previous, directory) === '') return undefined;
+  const file = path.join(previous, 'records.sqlite');
+  return fs.existsSync(file) ? file : undefined;
+}
+
+export function hasStore(directory) {
+  return fs.existsSync(path.join(directory, 'records.sqlite')) || Boolean(legacyDatabase(directory));
+}
+
+function importLegacyRecords(db, directory) {
+  const version = () => db.prepare('PRAGMA main.user_version').get().user_version;
+  if (version() > 0) return;
+  const file = legacyDatabase(directory);
+  if (!file) return;
+  const uri = pathToFileURL(file);
+  uri.searchParams.set('mode', 'ro');
+  db.prepare('ATTACH DATABASE ? AS previous').run(uri.href);
+  try {
+    transaction(db, () => {
+      if (version() > 0) return;
+      const legacyColumns = table => new Set(db.prepare(`PRAGMA previous.table_info(${table})`).all().map(column => column.name));
+      const workspaceEnabled = legacyColumns('workspaces').has('enabled') ? 'enabled' : '1';
+      const modelFailed = legacyColumns('turns').has('model_failed') ? 'model_failed' : '0';
+      db.exec(`
+        INSERT OR IGNORE INTO main.workspaces (root, mode, enabled)
+          SELECT root, mode, ${workspaceEnabled} FROM previous.workspaces;
+        INSERT OR IGNORE INTO main.turns (id, root, mode, session, turn, status, started, finished, message, summary, baseline, result, model_failed)
+          SELECT id, root, mode, session, turn, status, started, finished, message, summary, baseline, result, ${modelFailed} FROM previous.turns;
+        PRAGMA main.user_version = 1;
+      `);
+    });
+  } finally {
+    db.exec('DETACH DATABASE previous');
+  }
 }
 
 export function openStore(directory) {
@@ -50,6 +101,12 @@ export function openStore(directory) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
     }
   });
+  try {
+    importLegacyRecords(db, directory);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return db;
 }
 
