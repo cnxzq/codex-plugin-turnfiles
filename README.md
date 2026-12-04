@@ -45,7 +45,7 @@ turn-files serve
 
 ## 启用工作区并查看记录
 
-1. 安装后重新打开 Codex，在 **设置 → Hooks** 或 CLI 的 `/hooks` 中审核并信任 `turn-files@turn-files-local` 的 hook。升级后也可能需要重新审核。
+1. 安装后重新打开 Codex。在中文版 Codex Desktop 的 **设置 → 钩子**（英文界面为 **Settings → Hooks**），或在 CLI 输入 `/hooks`，审核并信任 `turn-files@turn-files-local` 的钩子。升级后也可能需要重新审核。
 2. 打开 [本地网页](http://127.0.0.1:4317/)，在 **工作区监听** 的下拉框选择项目，点击 **添加并启用**。下拉框会列出启动目录、它的直属 Git 项目和已暂停的工作区。也可以选择 **其他目录** 输入绝对路径，或在安装时传入 `setup "项目目录"`。
 3. 在已启用的目录发起一轮新的 Codex 对话。该工作区后续的新对话也会自动记录。独立 Git worktree 要分别启用。
 
@@ -53,7 +53,7 @@ turn-files serve
 
 可以直接把这段话交给 Codex。用实际项目路径替换括号里的内容。
 
-> 请在运行 Codex 的本地环境检查 Node.js 22.13+、Git 和 Codex CLI，然后执行 `npx --yes codex-plugin-turnfiles setup "项目绝对路径"`。安装完成后告诉我在哪里审核 hook，以及如何启动本地网页。
+> 请在运行 Codex 的本地环境检查 Node.js 22.13+、Git 和 Codex CLI，然后执行 `npx --yes codex-plugin-turnfiles setup "项目绝对路径"`。安装完成后告诉我在哪里审核钩子，以及如何启动本地网页。
 
 已经取得源码时，也可以让 Codex CLI 直接安装插件。在仓库根目录运行下面的命令。这个方式只需要能在该环境运行 Node.js、Git 和 Codex CLI。
 
@@ -106,7 +106,7 @@ Turn Files 使用 Codex 的 `PLUGIN_DATA` 保存 `records.sqlite`。这个插件
 ## 排查
 
 - 网页默认只监听 `127.0.0.1:4317`。如果端口被占用，可改用 `serve 4318`，然后打开 [4318 端口](http://127.0.0.1:4318/)。如果旧版网页仍在运行，先在旧终端按 `Ctrl+C`。
-- 网页没有记录时，检查工作区是否已启用、hook 是否已审核，然后发起一轮新对话。`turn-files doctor` 可以检查当前目录与服务状态，也可用 `npx --yes codex-plugin-turnfiles doctor`。
+- 网页没有记录时，检查工作区是否已启用、钩子是否已审核，然后发起一轮新对话。`turn-files doctor` 可以检查当前目录与服务状态，也可用 `npx --yes codex-plugin-turnfiles doctor`。
 - 已跟踪和未被忽略的文件参与比较。忽略项、常见密钥文件和生成目录会跳过。二进制或超出大小限制的文件会列出状态。失败的模型请求会过滤，重试成功的回合仍会记录。
 - 在 WSL 内运行服务时，Windows 浏览器可以使用 localhost 转发打开网页。 [微软 WSL 网络说明](https://learn.microsoft.com/windows/wsl/networking)
 

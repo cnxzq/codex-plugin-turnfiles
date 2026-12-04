@@ -16,7 +16,7 @@ try {
     installPlugin();
     if (workspace) await main(['enable', workspace.root]);
     if (process.exitCode !== 1) {
-      console.log('在 Codex 的「设置 → Hooks」或 CLI 的 /hooks 中审核 Turn Files 的 hook。');
+      console.log('在 Codex Desktop 的「设置 → 钩子」或 CLI 的 /hooks 中审核 Turn Files 的钩子。');
       console.log('运行 turn-files serve，打开 http://127.0.0.1:4317/。在网页的「工作区监听」里添加项目。');
     }
   } else if (command === 'uninstall') {
@@ -53,7 +53,7 @@ try {
     console.log(`数据目录  ${directory}`);
     if (!workspace) console.log('此项目尚未启用。请在网页的「工作区监听」中添加，或在项目目录运行 turn-files enable。');
     else if (!workspace.enabled) console.log('此项目已停止监听。请在网页的「工作区监听」中恢复。');
-    else if (!count) console.log('此项目已启用，尚无记录。请在 Codex 的设置 → Hooks（CLI 用 /hooks）审核 Turn Files，再开始新回合。');
+    else if (!count) console.log('此项目已启用，尚无记录。请在 Codex Desktop 的「设置 → 钩子」（CLI 用 /hooks）审核 Turn Files，再开始新回合。');
     else console.log(`此项目已保存 ${count} 条回合记录。`);
     try {
       const response = await fetch('http://127.0.0.1:4317/api/turns', { signal: AbortSignal.timeout(1800) });

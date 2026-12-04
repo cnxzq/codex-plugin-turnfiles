@@ -90,7 +90,7 @@ function showEmpty(data, problem = '') {
     });
     empty.replaceChildren(
       element('h2', visible.length ? '监听已停止' : '启用工作区记录'),
-      element('p', visible.length ? '恢复后，Codex 的新回合会继续记录。' : '在「工作区监听」中添加项目目录，再在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
+      element('p', visible.length ? '恢复后，Codex 的新回合会继续记录。' : '在「工作区监听」中添加项目目录，再在 Codex Desktop 的「设置 → 钩子」审核 Turn Files。使用 CLI 时输入 /hooks。'),
       manage,
     );
     return;
@@ -99,7 +99,7 @@ function showEmpty(data, problem = '') {
   empty.replaceChildren(
     element('h2', '等待第一轮记录'),
     element('p', `已启用的工作区  ${names}`),
-    element('p', '首次安装或更新后，请在 Codex 的「设置 → Hooks」审核 Turn Files。使用 CLI 时输入 /hooks。'),
+    element('p', '首次安装或更新后，请在 Codex Desktop 的「设置 → 钩子」审核 Turn Files。使用 CLI 时输入 /hooks。'),
     element('p', '在已启用的项目里发起新回合，文件变更会自动出现。'),
   );
 }
